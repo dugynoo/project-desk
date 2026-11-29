@@ -1,4 +1,1 @@
-- Changes view (optional, Settings → Display): project menu ⋯ → Changes lists files changed since the last commit, new files included, with a diff of each file.
-- Last-turn changes (optional): session menu ⋯ → Changes in last turn shows only what changed since the agent last started working.
-- Worktree sessions (optional): project menu ⋯ → New worktree… creates a branch in a folder next to the project and starts a session there, so two agents do not overwrite each other's files.
-- A message sent from the phone chat appears immediately, including /compact.
+- Terminals no longer turn into garbled colored blocks after the graphics driver resets; they keep drawing text without restarting the app.
