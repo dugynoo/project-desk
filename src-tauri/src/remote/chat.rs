@@ -306,11 +306,22 @@ fn codex_items(v: &Value) -> Option<ChatItem> {
             let text = p["message"].as_str()?;
             (!text.trim().is_empty()).then(|| ChatItem::new(Role::Assistant, text))
         }
+        // Novšie verzie Codexu zapisujú správy aj akcie ako dokončené položky vlákna.
+        ("event_msg", "item_completed") => codex_thread_item(&p["item"]),
         ("response_item", "function_call") => {
             let name = p["name"].as_str().unwrap_or("tool");
             let args = p["arguments"].as_str().and_then(|a| serde_json::from_str::<Value>(a).ok()).unwrap_or(Value::Null);
-            Some(ChatItem::tool(name, &tool_summary(&args)))
+            match name {
+                // Čakanie na príkaz, časovač či agenta nič nové neukáže.
+                "wait" | "sleep" | "wait_agent" => None,
+                "spawn_agent" => Some(ChatItem::tool("agent", args["task_name"].as_str().unwrap_or(""))),
+                "send_message" | "followup_task" => Some(ChatItem::tool("agent", args["target"].as_str().unwrap_or(""))),
+                "request_user_input" | "request_user_input_async" => codex_question(&args),
+                _ => Some(ChatItem::tool(name, &tool_summary(&args))),
+            }
         }
+        // Kód, ktorým nový Codex volá nástroje; ukážu sa až ich dokončené položky (item_completed).
+        ("response_item", "custom_tool_call") if p["name"] == "exec" => None,
         ("response_item", "custom_tool_call") => {
             let name = p["name"].as_str().unwrap_or("tool");
             let input = p["input"].as_str().unwrap_or("");
@@ -319,6 +330,95 @@ fn codex_items(v: &Value) -> Option<ChatItem> {
         ("response_item", "local_shell_call") => Some(ChatItem::tool("shell", &command_text(&p["action"]["command"]))),
         _ => None,
     }
+}
+
+/// Dokončená položka vlákna Codexu: správa alebo akcia, ktorú agent vykonal.
+fn codex_thread_item(item: &Value) -> Option<ChatItem> {
+    let failed = item["status"] == "failed";
+    let tool = |name: &str, text: &str| {
+        let mut row = ChatItem::tool(name, text);
+        if failed {
+            row.text = format!("{} ✗", row.text);
+        }
+        row
+    };
+    match item["type"].as_str()? {
+        kind @ ("UserMessage" | "AgentMessage") => {
+            let role = if kind == "UserMessage" { Role::User } else { Role::Assistant };
+            let parts: Vec<&str> = item["content"].as_array()?.iter()
+                .filter(|c| c["type"].as_str().is_some_and(|t| t.eq_ignore_ascii_case("text")))
+                .filter_map(|c| c["text"].as_str())
+                .collect();
+            let text = parts.join("\n\n");
+            (!text.trim().is_empty()).then(|| ChatItem::new(role, &text))
+        }
+        "CommandExecution" => {
+            let parsed = item["parsed_cmd"].as_array().map(Vec::as_slice).unwrap_or_default();
+            let reads: Vec<&str> = parsed.iter().filter(|c| c["type"] == "read").filter_map(|c| c["path"].as_str().or(c["name"].as_str())).collect();
+            if !parsed.is_empty() && reads.len() == parsed.len() {
+                return Some(tool("read", &reads.join(", ")));
+            }
+            let mut text = command_text(&item["command"]);
+            if let Some(code) = item["exit_code"].as_i64().filter(|c| *c != 0) {
+                text = format!("{text} → exit {code}");
+            }
+            Some(ChatItem::tool("shell", &text))
+        }
+        "FileChange" => {
+            let files: Vec<String> = item["changes"].as_object()?.iter().map(|(path, change)| {
+                let name = file_name(path);
+                let target = change["move_path"].as_str().map(file_name);
+                match (change["type"].as_str(), target) {
+                    (Some("add"), _) => format!("+{name}"),
+                    (Some("delete"), _) => format!("−{name}"),
+                    (_, Some(to)) => format!("{name} → {to}"),
+                    _ => name.to_owned(),
+                }
+            }).collect();
+            Some(tool("edit", &files.join(", ")))
+        }
+        "ImageView" => Some(tool("view_image", item["path"].as_str().map(file_name).unwrap_or(""))),
+        "McpToolCall" => {
+            let name = format!("{}/{}", item["server"].as_str().unwrap_or("mcp"), item["tool"].as_str().unwrap_or("tool"));
+            Some(tool(&name, &tool_summary(&item["arguments"])))
+        }
+        "Extension" => match item["kind"].as_str()? {
+            "clock.sleep" => None,
+            "web.search" => {
+                let action = &item["action"];
+                let text = match action["type"].as_str() {
+                    Some("openPage") => action["url"].as_str().unwrap_or_default().to_owned(),
+                    Some("findInPage") => format!("„{}“ {}", action["pattern"].as_str().unwrap_or_default(), action["url"].as_str().unwrap_or_default()),
+                    _ => item["query"].as_str().or(action["query"].as_str()).unwrap_or_default().to_owned(),
+                };
+                Some(tool("web", text.trim()))
+            }
+            "image_gen.generation" => Some(tool("image_gen", item["revisedPrompt"].as_str().unwrap_or_default())),
+            kind => Some(tool(kind, item["query"].as_str().unwrap_or_default())),
+        },
+        "ContextCompaction" => Some(ChatItem::tool("compact", "")),
+        // Správy (UserMessage/AgentMessage) a akcie výššie; zvyšok sú úvahy a interné kroky.
+        _ => None,
+    }
+}
+
+/// Otázka Codexu (request_user_input) ako správa agenta. Ovládanie jej okna v termináli
+/// nie je overené, preto možnosti nie sú tlačidlá; odpovedá sa v termináli alebo správou.
+fn codex_question(args: &Value) -> Option<ChatItem> {
+    let blocks: Vec<String> = args["questions"].as_array()?.iter().filter_map(|q| {
+        let title = q["title"].as_str().or(q["question"].as_str())?.trim();
+        let options: Vec<String> = q["options"].as_array().into_iter().flatten()
+            .filter_map(|o| o.as_str().or(o["label"].as_str()))
+            .map(|o| format!("- {}", one_line(o)))
+            .collect();
+        Some(if options.is_empty() { format!("**{title}**") } else { format!("**{title}**\n\n{}", options.join("\n")) })
+    }).collect();
+    (!blocks.is_empty()).then(|| ChatItem::new(Role::Assistant, &blocks.join("\n\n")))
+}
+
+/// Posledná časť cesty; oddeľovač `/` aj `\` (cesta môže byť z iného systému ako desktop).
+fn file_name(path: &str) -> &str {
+    path.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().filter(|n| !n.is_empty()).unwrap_or(path)
 }
 
 /// Najvýstižnejšie pole vstupu nástroja (príkaz, súbor, vzor...).
@@ -344,12 +444,19 @@ fn command_text(v: &Value) -> String {
         Value::Array(parts) => {
             let parts: Vec<&str> = parts.iter().filter_map(Value::as_str).collect();
             match parts.as_slice() {
-                [shell, flag, script] if flag.starts_with('-') && flag.contains('c') && !shell.is_empty() => (*script).to_owned(),
+                // bash -lc, sh -c, powershell.exe -Command, cmd /c (nie git -C dir)
+                [shell, flag, script] if is_shell(shell) && (flag.starts_with('-') || flag.starts_with('/')) && flag.to_ascii_lowercase().contains('c') => (*script).to_owned(),
                 _ => parts.join(" "),
             }
         }
         _ => String::new(),
     }
+}
+
+fn is_shell(program: &str) -> bool {
+    let name = file_name(program).to_ascii_lowercase();
+    let name = name.strip_suffix(".exe").unwrap_or(&name);
+    ["bash", "sh", "zsh", "fish", "dash", "ksh", "powershell", "pwsh", "cmd"].contains(&name)
 }
 
 /// `apply_patch`: súbory, ktoré mení, nie celý diff.
@@ -454,6 +561,47 @@ mod tests {
         let patch = codex(r#"{"type":"response_item","payload":{"type":"custom_tool_call","name":"apply_patch","input":"*** Begin Patch\n*** Update File: src/a.rs\n@@\n-x\n+y\n*** Add File: b.md\n*** End Patch"}}"#);
         assert_eq!(patch[0].text, "src/a.rs, b.md");
         assert!(codex(r#"{"type":"event_msg","payload":{"type":"token_count"}}"#).is_empty());
+        // Novší formát: dokončené položky vlákna.
+        assert_eq!(codex(r#"{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","content":[{"type":"text","text":"fix it","text_elements":[]}]}}}"#), vec![ChatItem::new(Role::User, "fix it")]);
+        assert_eq!(codex(r#"{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"AgentMessage","content":[{"type":"Text","text":"done"}],"phase":"commentary"}}}"#), vec![ChatItem::new(Role::Assistant, "done")]);
+        assert!(codex(r#"{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"Reasoning","summary_text":[]}}}"#).is_empty());
+        assert!(codex(r#"{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","content":[{"type":"image"}]}}}"#).is_empty());
+    }
+
+    fn item(json: &str) -> Vec<ChatItem> {
+        codex(&format!(r#"{{"type":"event_msg","payload":{{"type":"item_completed","item":{json}}}}}"#))
+    }
+
+    fn row(name: &str, text: &str) -> Vec<ChatItem> {
+        vec![ChatItem::tool(name, text)]
+    }
+
+    #[test]
+    fn codex_code_mode_shows_completed_actions_instead_of_exec_code() {
+        assert!(codex(r#"{"type":"response_item","payload":{"type":"custom_tool_call","name":"exec","input":"text(await tools.exec_command({cmd:\"ls\"}))"}}"#).is_empty());
+        assert_eq!(item(r#"{"type":"CommandExecution","command":["C:\\WINDOWS\\powershell.exe","-Command","npm test"],"parsed_cmd":[{"type":"unknown","cmd":"npm test"}],"status":"completed","exit_code":0}"#), row("shell", "npm test"));
+        assert_eq!(item(r#"{"type":"CommandExecution","command":["/bin/bash","-lc","cargo test"],"parsed_cmd":[],"status":"failed","exit_code":101}"#), row("shell", "cargo test → exit 101"));
+        assert_eq!(item(r#"{"type":"CommandExecution","command":["bash","-lc","cat README.md"],"parsed_cmd":[{"type":"read","cmd":"cat README.md","name":"README.md","path":"/p/README.md"}],"exit_code":0}"#), row("read", "/p/README.md"));
+        assert_eq!(item(r#"{"type":"FileChange","changes":{"C:\\p\\a.py":{"type":"add","content":"x"},"/p/b.rs":{"type":"update","unified_diff":"","move_path":"/p/c.rs"},"/p/d.md":{"type":"update","unified_diff":"","move_path":null}},"status":"completed"}"#), row("edit", "b.rs → c.rs, d.md, +a.py"));
+        assert_eq!(item(r#"{"type":"ImageView","path":"/tmp/shot.png"}"#), row("view_image", "shot.png"));
+        assert_eq!(item(r#"{"type":"McpToolCall","server":"github","tool":"get_repo","arguments":{"query":"x"},"status":"failed"}"#), row("github/get_repo", "x ✗"));
+        assert_eq!(item(r#"{"type":"Extension","kind":"web.search","query":"rust serde","action":{"type":"search","query":null,"queries":["rust serde"]},"results":[]}"#), row("web", "rust serde"));
+        assert_eq!(item(r#"{"type":"Extension","kind":"web.search","query":"","action":{"type":"openPage","url":"https://a.dev"},"results":[]}"#), row("web", "https://a.dev"));
+        assert_eq!(item(r#"{"type":"ContextCompaction","id":"1"}"#), row("compact", ""));
+        assert!(item(r#"{"type":"Extension","kind":"clock.sleep","durationMs":1000}"#).is_empty());
+        assert!(item(r#"{"type":"SubAgentActivity","kind":"started","agent_path":"/root/a"}"#).is_empty());
+    }
+
+    #[test]
+    fn codex_function_calls_skip_waits_and_show_agents_and_questions() {
+        let call = |name: &str, args: &str| codex(&format!(r#"{{"type":"response_item","payload":{{"type":"function_call","name":"{name}","arguments":{}}}}}"#, serde_json::to_string(args).unwrap()));
+        assert!(call("wait", r#"{"cell_id":"1"}"#).is_empty());
+        assert!(call("sleep", "{}").is_empty());
+        assert_eq!(call("spawn_agent", r#"{"task_name":"review","message":"m"}"#), row("agent", "review"));
+        assert_eq!(call("request_user_input_async", r#"{"questions":[{"title":"Which one?","options":["A","B"]}]}"#), vec![ChatItem::new(Role::Assistant, "**Which one?**\n\n- A\n- B")]);
+        assert_eq!(call("shell", r#"{"command":["bash","-lc","ls"]}"#), row("shell", "ls"));
+        // git -C dir nie je shell
+        assert_eq!(command_text(&serde_json::json!(["git", "-C", "dir"])), "git -C dir");
     }
 
     #[test]
