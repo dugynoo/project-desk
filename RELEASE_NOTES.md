@@ -1,1 +1,1 @@
-- Terminals no longer turn into garbled colored blocks after the graphics driver resets; they keep drawing text without restarting the app.
+- Phone chat for Codex sessions shows your messages and Codex's replies again, plus readable steps instead of raw code: commands, edited files, web searches, MCP tools and questions.
