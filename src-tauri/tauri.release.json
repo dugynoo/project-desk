@@ -1,1 +1,6 @@
-{ "bundle": { "createUpdaterArtifacts": true } }
+{
+  "bundle": {
+    "createUpdaterArtifacts": true,
+    "macOS": { "signingIdentity": "-", "hardenedRuntime": false }
+  }
+}

@@ -51,8 +51,10 @@ jobs:
           - platform: windows-latest
             args: ""
           - platform: macos-latest
+            target: aarch64-apple-darwin
             args: --target aarch64-apple-darwin --bundles app,dmg
           - platform: macos-latest
+            target: x86_64-apple-darwin
             args: --target x86_64-apple-darwin --bundles app,dmg
           - platform: ubuntu-22.04
             args: --bundles appimage,deb,rpm
@@ -120,6 +122,12 @@ jobs:
           # Parallel builds overwrote each other's platforms; the manifest job writes it once.
           uploadUpdaterJson: false
           args: --config src-tauri/tauri.release.json ${{ matrix.args }}
+
+      # The bundler signs the whole .app (tauri.release.json) before it creates the DMG and the
+      # updater archive. A failure here fails the build, so the draft is never published.
+      - name: Verify macOS signatures
+        if: matrix.platform == 'macos-latest'
+        run: node scripts/verify-macos-bundle.mjs "src-tauri/target/${{ matrix.target }}/release/bundle"
 
       - name: Build and verify Arch Linux package
         if: matrix.platform == 'ubuntu-22.04'
