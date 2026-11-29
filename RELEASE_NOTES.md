@@ -1,1 +1,2 @@
+- macOS: the app is now properly signed in both the download and the update, so macOS grants permissions such as Accessibility and Screen Recording again. After this update, remove Project Desk from those lists in System Settings and add it back; this repeats after each future update.
 - Phone chat for Codex sessions shows your messages and Codex's replies again, plus readable steps instead of raw code: commands, edited files, web searches, MCP tools and questions.
