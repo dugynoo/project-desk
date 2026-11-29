@@ -9,6 +9,7 @@ import {
   remoteSnapshot,
   codexHooksFit,
   backgroundStatus,
+  AGENT_INPUT_MODES_RESET,
   droppedFilePaths,
   savePanePreset,
   applyPanePreset,
@@ -1349,4 +1350,10 @@ test("Git tools are off by default and a worktree project keeps its flag", () =>
   assert.equal(state.projects[0]!.worktree, true);
   assert.equal("worktree" in state.projects[1]!, false);
   assert.deepEqual([state.settings.changesPanel, state.settings.turnChanges, state.settings.worktrees], [true, false, false]);
+});
+
+test("agent exit reset turns off mouse and focus reporting only", () => {
+  for (const mode of ["1000", "1002", "1003", "1004", "1006", "1015"]) assert.ok(AGENT_INPUT_MODES_RESET.includes(`\x1b[?${mode}l`));
+  assert.ok(!AGENT_INPUT_MODES_RESET.includes("2004"), "bracketed paste belongs to the shell");
+  assert.ok(!AGENT_INPUT_MODES_RESET.includes("h"));
 });

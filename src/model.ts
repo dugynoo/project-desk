@@ -573,6 +573,13 @@ export function restartableForUpdate(
   return s.provider !== "codex" || !s.started || isUuid(s.agentSessionId);
 }
 
+/** Agent that exits without undoing its terminal modes leaves mouse and focus reports on, which the
+ *  shell behind it then receives as typed text. Written to the terminal emulator only, never to the shell. */
+export const AGENT_INPUT_MODES_RESET = ["9", "1000", "1001", "1002", "1003", "1004", "1005", "1006", "1015", "1016"]
+  .map(mode => `\x1b[?${mode}l`).join("");
+/** `/clear` also sends SessionEnd, immediately followed by SessionStart in the same running agent. */
+export const AGENT_EXIT_SETTLE_MS = 1500;
+
 /** Native snapshot is used only on reconnect, never as a periodic status poll. */
 export function backgroundStatus(state: string): Status {
   if (state === "working") return "working";

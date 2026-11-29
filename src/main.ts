@@ -4,7 +4,7 @@ import { createAgentMonitor } from "./agent-monitor.ts";
 import { createAgentUpdates } from "./agent-updates.ts";
 import { createSystemNotifications } from "./system-notifications.ts";
 import { hideSearch, openSearch, setSearchTheme } from "./terminal-search.ts";
-import { removeProjectState, applyPanePreset, savePanePreset, paneDropSide, dropOnPane, isTurnStart } from "./model.ts";
+import { removeProjectState, applyPanePreset, savePanePreset, paneDropSide, dropOnPane, isTurnStart, AGENT_INPUT_MODES_RESET, AGENT_EXIT_SETTLE_MS } from "./model.ts";
 import { showChanges } from "./changes.ts";
 import { createSidebar } from "./sidebar.ts";
 import { showPalette, actionLabel, bindingLabel, type PaletteAction } from "./actions.ts";
@@ -155,6 +155,12 @@ function setStatus(id: string, next: Status, silent = false) {
   if (prev === next) return;
   statuses.set(id, next);
   agentUpdates.statusChanged(id, next);
+  if (next === "agent-exited") {
+    const rt = runtimes.get(id);
+    setTimeout(() => {
+      if (statusOf(id) === "agent-exited" && runtimes.get(id) === rt && rt?.running) rt.term.write(AGENT_INPUT_MODES_RESET);
+    }, AGENT_EXIT_SETTLE_MS);
+  }
   if (isTurnStart(prev, next)) snapshotTurn(id);
   const kind = attentionEventKind(prev, next, silent);
   const s = session(id);
