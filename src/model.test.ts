@@ -10,6 +10,7 @@ import {
   codexHooksFit,
   backgroundStatus,
   AGENT_INPUT_MODES_RESET,
+  claudeStatusAfterInterrupt,
   droppedFilePaths,
   savePanePreset,
   applyPanePreset,
@@ -1356,4 +1357,12 @@ test("agent exit reset turns off mouse and focus reporting only", () => {
   for (const mode of ["1000", "1002", "1003", "1004", "1006", "1015"]) assert.ok(AGENT_INPUT_MODES_RESET.includes(`\x1b[?${mode}l`));
   assert.ok(!AGENT_INPUT_MODES_RESET.includes("2004"), "bracketed paste belongs to the shell");
   assert.ok(!AGENT_INPUT_MODES_RESET.includes("h"));
+});
+
+test("an interrupt recorded in Claude's session file ends a running turn", () => {
+  assert.equal(claudeStatusAfterInterrupt("working", ["interrupted"]), "done");
+  assert.equal(claudeStatusAfterInterrupt("needs-you", ["interrupted"]), "done");
+  assert.equal(claudeStatusAfterInterrupt("done", ["interrupted"]), undefined);
+  assert.equal(claudeStatusAfterInterrupt("agent-exited", ["interrupted"]), undefined);
+  assert.equal(claudeStatusAfterInterrupt("working", []), undefined);
 });

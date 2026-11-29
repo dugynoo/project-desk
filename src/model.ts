@@ -733,6 +733,11 @@ export function codexStatusAfter(event: string): Status | undefined {
 }
 
 /** No event means no evidence; never invent completion from usage metadata. */
+/** Esc ends Claude's turn without a Stop hook; its session file records the interrupt instead. */
+export function claudeStatusAfterInterrupt(prev: Status, events: readonly string[]): Status | undefined {
+  return events.includes("interrupted") && (prev === "working" || prev === "needs-you") ? "done" : undefined;
+}
+
 export function codexPollEvents(poll: { events: string[]; status: string | null }): string[] {
   return poll.events.length ? poll.events : poll.status ? [poll.status] : [];
 }

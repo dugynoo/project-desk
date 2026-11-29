@@ -1,6 +1,6 @@
 import {
   createDiscovery, codexPollEvents, codexStatusAfter, isUuid, observeSession, statusAfter,
-  statusAfterBackgroundTasks, withBackgroundTasks,
+  statusAfterBackgroundTasks, withBackgroundTasks, claudeStatusAfterInterrupt,
   type AgentEvent, type AgentStats, type PersistedState, type Session, type SessionObservation, type Status,
 } from "./model.ts";
 import type { Call } from "./ipc.ts";
@@ -86,6 +86,8 @@ export function createAgentMonitor({ getState, runtimes, isClosing, invoke, save
       const tasks = r.backgroundTasks ?? 0;
       if ((backgroundTasks.get(s.id) ?? 0) !== tasks) changed = true;
       backgroundTasks.set(s.id, tasks);
+      const interrupted = claudeStatusAfterInterrupt(statusOf(s.id), r.events);
+      if (interrupted) setStatus(s.id, withBackgroundTasks(interrupted, tasks), true);
       const next = statusAfterBackgroundTasks(statusOf(s.id), tasks);
       if (next) setStatus(s.id, next, true);
     }

@@ -164,6 +164,9 @@ struct ClaudeLine {
     /// Výsledok nástroja; čítame len ID spustenej úlohy na pozadí.
     #[serde(rename = "toolUseResult")]
     tool_use_result: Option<ToolUseResult>,
+    /// Claude ho zapíše len pri prerušení ťahu (Esc), keď hook `Stop` nepríde. Čítame len prítomnosť.
+    #[serde(rename = "interruptedMessageId")]
+    interrupted_message_id: Option<serde::de::IgnoredAny>,
     /// `queue-operation`: Claude si zaradí správu o dokončení úlohy na pozadí.
     operation: Option<String>,
     content: Option<String>,
@@ -259,13 +262,17 @@ struct RateLimits { primary: Option<RateLimit> }
 struct RateLimit { used_percent: Option<f64>, window_minutes: Option<u64> }
 
 impl Watch {
-    fn claude_line(&mut self, reader: impl Read, historical: bool) {
+    fn claude_line(&mut self, reader: impl Read, events: &mut Vec<String>, historical: bool) {
         let Ok(l) = serde_json::from_reader::<_, ClaudeLine>(reader) else { return };
         if l.kind == "queue-operation" && l.operation.as_deref() == Some("enqueue") {
             if let Some(id) = l.content.as_deref().and_then(finished_task) { self.background.remove(id); }
             return;
         }
         if l.kind == "user" && l.is_sidechain != Some(true) {
+            if l.interrupted_message_id.is_some() {
+                if !historical { events.push("interrupted".into()); }
+                return;
+            }
             if let Some(r) = l.tool_use_result {
                 if let Some(id) = r.stopped_task_id.as_deref().filter(|_| r.task_type.is_some()) {
                     self.background.remove(id);
@@ -375,7 +382,7 @@ impl Watch {
                 let end = base + i as u64 + 1;
                 let mut reader = (&mut records).take(end - self.line_start);
                 match provider {
-                    Provider::Claude => self.claude_line(&mut reader, end <= history_end),
+                    Provider::Claude => self.claude_line(&mut reader, &mut events, end <= history_end),
                     Provider::Codex => self.codex_line(&mut reader, &mut events, end <= history_end),
                 }
                 // Malformed JSON can return early; keep the next record aligned.
@@ -671,6 +678,21 @@ mod tests {
         assert_eq!(w.status.as_deref(), Some("task_complete"));
         append(&path, concat!(r#"{"type":"event_msg","payload":{"type":"task_started"}}"#, "\n"));
         assert_eq!(w.read_new(Provider::Codex).unwrap(), vec!["task_started"]);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn claude_reports_a_live_interrupt_only() {
+        let path = temp_file("interrupt.jsonl");
+        let interrupt = r#"{"type":"user","isSidechain":false,"message":{"role":"user","content":[{"type":"text","text":"tajné"}]},"interruptedMessageId":"msg_1","timestamp":"2026-11-29T21:21:46Z"}"#;
+        append(&path, &format!("{interrupt}
+"));
+        let mut w = Watch::new(path.clone());
+        assert!(w.read_new(Provider::Claude).unwrap().is_empty(), "staré prerušenie z histórie nič nehlási");
+        append(&path, &format!("{}
+{interrupt}
+", launch("2026-11-29T21:21:40Z", r#"{"stdout":"tajné"}"#)));
+        assert_eq!(w.read_new(Provider::Claude).unwrap(), vec!["interrupted"]);
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
