@@ -2,7 +2,7 @@
 //! Súbor sa číta od miesta, kde sme naposledy skončili. Z riadkov berieme iba typ
 //! udalosti, model a čísla; text konverzácie sa neukladá ani neposiela do UI.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -65,8 +65,9 @@ struct Watch {
     /// Prvé čítanie prejde históriu kvôli súčtom, ale staré udalosti nehlási.
     primed: bool,
     status: Option<String>,
-    /// Claude: ID bežiacich úloh na pozadí (len ID, nič z ich výstupu).
-    background: HashSet<String>,
+    /// Claude: ID bežiacich úloh na pozadí (len ID, nič z ich výstupu) a kedy najneskôr
+    /// skončia (UTC ms): neperzistentný `Monitor` po `timeoutMs` expiruje bez správy o dokončení.
+    background: HashMap<String, Option<u64>>,
 }
 
 /// One lock per agent: reading a large session file (up to `SCAN_BUDGET` per poll) holds only
@@ -178,6 +179,10 @@ struct ToolUseResult {
     #[serde(rename = "taskId")]
     task_id: Option<String>,
     status: Option<String>,
+    /// `Monitor`: po tomto čase (ms) neperzistentný monitor sám skončí.
+    #[serde(rename = "timeoutMs")]
+    timeout_ms: Option<u64>,
+    persistent: Option<bool>,
     /// Výsledok `TaskStop`: zastavená úloha už správu o dokončení nepošle.
     #[serde(rename = "task_id")]
     stopped_task_id: Option<String>,
@@ -266,13 +271,17 @@ impl Watch {
                     self.background.remove(id);
                     return;
                 }
+                let monitor = r.background_task_id.is_none() && r.status.is_none() && r.timeout_ms.is_some();
                 let launched = r.background_task_id
-                    .or(if r.status.as_deref() == Some("async_launched") { r.agent_id.or(r.task_id) } else { None });
+                    .or(if r.status.as_deref() == Some("async_launched") || monitor { r.agent_id.or(r.task_id) } else { None });
                 // Úlohy predošlého procesu s ním skončili; po obnovení ich nepočítame.
                 let timestamp = l.timestamp.as_deref().and_then(crate::codex::parse_utc_ms);
                 let stale = self.generation != 0 && timestamp.map_or(historical, |at| at < self.generation);
                 if let Some(id) = launched.filter(|id| valid_task_id(id) && !stale) {
-                    if self.background.len() < MAX_BACKGROUND_TASKS { self.background.insert(id); }
+                    let deadline = if monitor && r.persistent != Some(true) {
+                        timestamp.zip(r.timeout_ms).map(|(at, ms)| at.saturating_add(ms))
+                    } else { None };
+                    if self.background.len() < MAX_BACKGROUND_TASKS { self.background.insert(id, deadline); }
                 }
             }
             return;
@@ -381,7 +390,7 @@ impl Watch {
     }
 
     fn new(path: PathBuf) -> Self {
-        Watch { path, generation: 0, offset: 0, line_start: 0, history_end: None, stats: Stats::default(), claude_msgs: HashMap::new(), primed: false, status: None, background: HashSet::new() }
+        Watch { path, generation: 0, offset: 0, line_start: 0, history_end: None, stats: Stats::default(), claude_msgs: HashMap::new(), primed: false, status: None, background: HashMap::new() }
     }
 
     /// A new launch keeps the read position and usage totals; only live state
@@ -394,6 +403,12 @@ impl Watch {
         self.background.clear();
         self.history_end = None;
         self.primed = false;
+    }
+
+    /// Bežiace úlohy na pozadí; expirované monitory zabudne.
+    fn running_tasks(&mut self, now_ms: u64) -> u32 {
+        self.background.retain(|_, deadline| deadline.is_none_or(|d| d > now_ms));
+        self.background.len() as u32
     }
 }
 
@@ -454,7 +469,9 @@ impl Watcher {
         w.set_generation(generation);
         let events = w.read_new(provider).ok()?;
         if !w.primed { return None; }
-        Some(Poll { stats: w.stats.clone(), status: w.status.clone(), events, background_tasks: w.background.len() as u32 })
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+        let background_tasks = w.running_tasks(now);
+        Some(Poll { stats: w.stats.clone(), status: w.status.clone(), events, background_tasks })
     }
 }
 
@@ -725,6 +742,23 @@ mod tests {
     }
 
     #[test]
+    fn claude_counts_monitors_until_they_end_or_expire() {
+        let path = temp_file("bg-monitor.jsonl");
+        append(&path, &format!("{}\n{}\n",
+            launch("2026-11-10T10:00:01Z", r#"{"taskId":"bv7h93xa3","timeoutMs":1800000,"persistent":false}"#),
+            launch("2026-11-10T10:00:02Z", r#"{"taskId":"bpersist1","timeoutMs":1800000,"persistent":true}"#)));
+        let mut w = Watch::new(path.clone());
+        w.read_new(Provider::Claude).unwrap();
+        let start = crate::codex::parse_utc_ms("2026-11-10T10:00:01Z").unwrap();
+        assert_eq!(w.running_tasks(start + 60_000), 2, "monitor beží ako úloha na pozadí");
+        append(&path, &format!("{}\n", finished("bpersist1", "completed")));
+        w.read_new(Provider::Claude).unwrap();
+        assert_eq!(w.running_tasks(start + 60_000), 1, "koniec streamu končí monitor");
+        assert_eq!(w.running_tasks(start + 1_800_001), 0, "neperzistentný monitor po timeoutMs expiruje bez správy");
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
     fn claude_ignores_background_tasks_of_a_previous_launch() {
         let path = temp_file("bg-resume.jsonl");
         append(&path, &format!("{}\n", launch("2026-11-10T10:00:01Z", r#"{"backgroundTaskId":"old"}"#)));
@@ -734,7 +768,7 @@ mod tests {
         assert!(w.background.is_empty());
         append(&path, &format!("{}\n", launch("2026-11-10T11:00:05Z", r#"{"backgroundTaskId":"new"}"#)));
         w.read_new(Provider::Claude).unwrap();
-        assert_eq!(w.background.iter().collect::<Vec<_>>(), [&"new".to_owned()]);
+        assert_eq!(w.background.keys().collect::<Vec<_>>(), [&"new".to_owned()]);
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
