@@ -40,16 +40,25 @@ let webglLosses = 0;
 export function attachWebgl(rt: Runtime) {
   if (webglFailed || rt.webglLost) return;
   let gl: WebglAddon | undefined;
+  const lose = () => {
+    if (!gl || rt.webgl !== gl) return;
+    rt.webglLost = true;
+    if (++webglLosses >= 3) webglFailed = true;
+    gl.dispose();
+    rt.webgl = undefined;
+  };
   try {
     gl = new WebglAddon();
-    gl.onContextLoss(() => {
-      rt.webglLost = true;
-      if (++webglLosses >= 3) webglFailed = true;
-      gl?.dispose();
-      rt.webgl = undefined;
-    });
+    gl.onContextLoss(lose);
+    const before = new Set(rt.host.querySelectorAll("canvas"));
     rt.term.loadAddon(gl);
     rt.webgl = gl;
+    // Po resete GPU (napr. TDR ovládača) addon čaká na obnovenie kontextu, ale atlas písma je
+    // zdieľaný medzi terminálmi a po obnovení ostanú ostatné terminály s rozbitými glyfmi.
+    // Kontext preto pustíme hneď pri strate a terminál prejde na DOM renderer.
+    for (const canvas of rt.host.querySelectorAll("canvas")) {
+      if (!before.has(canvas)) canvas.addEventListener("webglcontextlost", lose, { once: true });
+    }
   } catch {
     webglFailed = true;
     gl?.dispose();
