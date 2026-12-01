@@ -94,7 +94,8 @@ button.icon.on { color: var(--accent); }
 .session.unread .title::after { content: " ●"; color: var(--needs); font-size: 10px; }
 
 .dot.running, .dot.starting, .dot.untracked, .dot.agent-exited { background: var(--muted); }
-.dot.working { background: var(--working); animation: pulse 1.2s ease-in-out infinite; }
+/* Krokové blikanie: plynulá animácia by kreslila snímok pri každom obnovení displeja (pri 144 Hz ~35 % jadra). */
+.dot.working { background: var(--working); animation: pulse 1.2s steps(2, jump-none) infinite; }
 .dot.needs-you { background: var(--needs); }
 .dot.done, .dot.idle { background: var(--done); }
 /* Čaká na vlastné úlohy na pozadí: žltá ako práca, ale len obrys a bez pulzovania. */
