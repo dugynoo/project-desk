@@ -2,7 +2,7 @@
 //! Súbor sa číta od miesta, kde sme naposledy skončili. Z riadkov berieme iba typ
 //! udalosti, model a čísla; text konverzácie sa neukladá ani neposiela do UI.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::fs::File;
 use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -68,6 +68,9 @@ struct Watch {
     /// Claude: ID bežiacich úloh na pozadí (len ID, nič z ich výstupu) a kedy najneskôr
     /// skončia (UTC ms): neperzistentný `Monitor` po `timeoutMs` expiruje bez správy o dokončení.
     background: HashMap<String, Option<u64>>,
+    /// Claude: dokončené úlohy, ktorých spustenie sme ešte nevideli. Okamžite skončený príkaz
+    /// môže mať správu o dokončení v súbore skôr než výsledok svojho spustenia.
+    finished_early: VecDeque<String>,
 }
 
 /// One lock per agent: reading a large session file (up to `SCAN_BUDGET` per poll) holds only
@@ -265,7 +268,12 @@ impl Watch {
     fn claude_line(&mut self, reader: impl Read, events: &mut Vec<String>, historical: bool) {
         let Ok(l) = serde_json::from_reader::<_, ClaudeLine>(reader) else { return };
         if l.kind == "queue-operation" && l.operation.as_deref() == Some("enqueue") {
-            if let Some(id) = l.content.as_deref().and_then(finished_task) { self.background.remove(id); }
+            if let Some(id) = l.content.as_deref().and_then(finished_task) {
+                if self.background.remove(id).is_none() && !self.finished_early.iter().any(|f| f == id) {
+                    if self.finished_early.len() >= MAX_BACKGROUND_TASKS { self.finished_early.pop_front(); }
+                    self.finished_early.push_back(id.to_owned());
+                }
+            }
             return;
         }
         if l.kind == "user" && l.is_sidechain != Some(true) {
@@ -285,6 +293,10 @@ impl Watch {
                 let timestamp = l.timestamp.as_deref().and_then(crate::codex::parse_utc_ms);
                 let stale = self.generation != 0 && timestamp.map_or(historical, |at| at < self.generation);
                 if let Some(id) = launched.filter(|id| valid_task_id(id) && !stale) {
+                    if let Some(i) = self.finished_early.iter().position(|f| *f == id) {
+                        self.finished_early.remove(i);
+                        return;
+                    }
                     let deadline = if monitor && r.persistent != Some(true) {
                         timestamp.zip(r.timeout_ms).map(|(at, ms)| at.saturating_add(ms))
                     } else { None };
@@ -397,7 +409,7 @@ impl Watch {
     }
 
     fn new(path: PathBuf) -> Self {
-        Watch { path, generation: 0, offset: 0, line_start: 0, history_end: None, stats: Stats::default(), claude_msgs: HashMap::new(), primed: false, status: None, background: HashMap::new() }
+        Watch { path, generation: 0, offset: 0, line_start: 0, history_end: None, stats: Stats::default(), claude_msgs: HashMap::new(), primed: false, status: None, background: HashMap::new(), finished_early: VecDeque::new() }
     }
 
     /// A new launch keeps the read position and usage totals; only live state
@@ -408,6 +420,7 @@ impl Watch {
         self.generation = generation;
         self.status = None;
         self.background.clear();
+        self.finished_early.clear();
         self.history_end = None;
         self.primed = false;
     }
@@ -760,6 +773,22 @@ mod tests {
             launch("2026-11-10T10:00:11Z", r#"{"message":"tajné","task_id":"b5h2kttf4","task_type":"local_bash","command":"tajné"}"#)));
         w.read_new(Provider::Claude).unwrap();
         assert!(w.background.is_empty(), "TaskStop končí úlohu bez správy o dokončení");
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn claude_does_not_count_a_task_whose_notification_was_written_before_its_launch() {
+        let path = temp_file("bg-reordered.jsonl");
+        // Okamžite skončený príkaz: Claude zapíše správu o dokončení skôr než výsledok spustenia.
+        append(&path, &format!("{}\n", finished("bvz8gdgcv", "completed")));
+        let mut w = Watch::new(path.clone());
+        w.read_new(Provider::Claude).unwrap();
+        append(&path, &format!("{}\n", launch("2026-11-10T10:00:08Z", r#"{"backgroundTaskId":"bvz8gdgcv"}"#)));
+        w.read_new(Provider::Claude).unwrap();
+        assert!(w.background.is_empty(), "úloha skončila skôr, než sa zapísalo jej spustenie");
+        append(&path, &format!("{}\n", launch("2026-11-10T10:00:10Z", r#"{"backgroundTaskId":"b5h2kttf4"}"#)));
+        w.read_new(Provider::Claude).unwrap();
+        assert_eq!(w.background.len(), 1, "ostatné úlohy sa počítajú ďalej");
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
