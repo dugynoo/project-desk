@@ -1299,6 +1299,26 @@ export function appWheelSteps(deltaY: number, deltaMode: number): number {
   return size < 50 ? 1 : Math.min(10, Math.max(3, Math.round(size / 100) * 3));
 }
 
+/** Straty WebGL kontextov tesne po sebe sú jeden pád GPU (stratia ho všetky terminály naraz). */
+export const WEBGL_LOSS_CLUSTER_MS = 1000;
+/** Toľko pádov GPU za WEBGL_LOSS_WINDOW_MS a terminály ostanú na DOM rendereri až do reštartu. */
+export const WEBGL_MAX_LOSSES = 3;
+export const WEBGL_LOSS_WINDOW_MS = 10 * 60_000;
+/** Pokusy o návrat k WebGL po páde. Chromium po druhom páde do 2 minút WebGL pre stránku
+ * zablokuje (`getContext` vracia null), preto pokusy pokrývajú ~5 minút. */
+export const WEBGL_RETRY_DELAYS_MS = [2000, 5000, 15_000, 30_000, 60_000, 60_000, 60_000, 60_000];
+
+/** Pripíše pád GPU k nedávnym; straty z toho istého pádu sa nezdvoja. */
+export function recordWebglLoss(losses: readonly number[], now: number): number[] {
+  const recent = losses.filter(at => now - at < WEBGL_LOSS_WINDOW_MS);
+  const last = recent[recent.length - 1];
+  return last !== undefined && now - last < WEBGL_LOSS_CLUSTER_MS ? recent : [...recent, now];
+}
+
+export function webglGivenUp(losses: readonly number[], now: number): boolean {
+  return losses.filter(at => now - at < WEBGL_LOSS_WINDOW_MS).length >= WEBGL_MAX_LOSSES;
+}
+
 /** Začiatok nového ťahu agenta; návrat po povolení (`needs-you`) je ten istý ťah. */
 export function isTurnStart(previous: Status, next: Status): boolean {
   return next === "working" && previous !== "working" && previous !== "needs-you";

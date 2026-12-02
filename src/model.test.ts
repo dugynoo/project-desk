@@ -1366,3 +1366,31 @@ test("an interrupt recorded in Claude's session file ends a running turn", () =>
   assert.equal(claudeStatusAfterInterrupt("agent-exited", ["interrupted"]), undefined);
   assert.equal(claudeStatusAfterInterrupt("working", []), undefined);
 });
+
+import { recordWebglLoss, webglGivenUp, WEBGL_LOSS_WINDOW_MS, WEBGL_RETRY_DELAYS_MS } from "./model.ts";
+
+test("losses of every terminal in one GPU crash count as one", () => {
+  let losses = recordWebglLoss([], 10_000);
+  losses = recordWebglLoss(losses, 10_005);
+  losses = recordWebglLoss(losses, 10_400);
+  assert.deepEqual(losses, [10_000]);
+  assert.equal(webglGivenUp(losses, 10_400), false);
+});
+
+test("three GPU crashes within the window keep terminals on the DOM renderer", () => {
+  let losses: number[] = [];
+  for (const at of [0, 60_000, 120_000]) losses = recordWebglLoss(losses, at);
+  assert.equal(webglGivenUp(losses, 120_000), true);
+});
+
+test("old GPU crashes expire", () => {
+  let losses = recordWebglLoss([], 0);
+  losses = recordWebglLoss(losses, 60_000);
+  losses = recordWebglLoss(losses, WEBGL_LOSS_WINDOW_MS + 30_000);
+  assert.deepEqual(losses, [60_000, WEBGL_LOSS_WINDOW_MS + 30_000]);
+  assert.equal(webglGivenUp(losses, WEBGL_LOSS_WINDOW_MS + 30_000), false);
+});
+
+test("WebGL retries outlast Chromium's two-minute block after a repeated GPU crash", () => {
+  assert.ok(WEBGL_RETRY_DELAYS_MS.reduce((a, b) => a + b, 0) > 3 * 60_000);
+});

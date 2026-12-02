@@ -10,7 +10,7 @@ import { createSearchBar } from "./terminal-search.ts";
 import { $, el } from "./dom.ts";
 import { errorText } from "./i18n.ts";
 import { terminalTheme } from "./theme.ts";
-import { appWheelSteps, copiedText, isTypedInput, isUuid, monoFontStack, normalizeScrollback, type Session, type PersistedState, type Status } from "./model.ts";
+import { appWheelSteps, copiedText, recordWebglLoss, webglGivenUp, WEBGL_RETRY_DELAYS_MS, isTypedInput, isUuid, monoFontStack, normalizeScrollback, type Session, type PersistedState, type Status } from "./model.ts";
 
 export interface Runtime extends MonitoredRuntime {
   outputId?: string;
@@ -28,24 +28,82 @@ export interface Runtime extends MonitoredRuntime {
   remoteSized?: boolean;
   /** Odkaz pod myšou, pre menu na pravom kliku. */
   hoverLink?: { url: string } | { file: string; line?: number };
-  /** Tento terminál stratil WebGL kontext; ostane na DOM rendereri. */
-  webglLost?: boolean;
 }
 
-// Ako VS Code: terminál, ktorý stratil kontext, ostane na DOM rendereri, inak by sa WebGL
-// skúšal znova pri každom layoute. Ak WebGL nejde vytvoriť alebo ho stratí viac terminálov
-// (resetované GPU), DOM renderer dostanú všetky.
-let webglFailed = false;
-let webglLosses = 0;
+// Po páde GPU (TDR ovládača, pád GPU procesu WebView) stratia kontext všetky terminály. Atlas
+// písma zdieľajú a jeho stránky sú 2D canvasy na GPU, ktoré pád vymaže; terminál, ktorý by si
+// ho po obnovení vzal znova, by kreslil prázdne glyfy (xterm.js #6257, opravené až v addon-webgl
+// 0.20). WebGL preto pri strate pustia všetky terminály naraz, atlas zmizne z cache a medzitým
+// kreslí DOM renderer. Keď sa dá WebGL znova vytvoriť, layout ho vráti viditeľným terminálom.
+let webglRuntimes: { values(): Iterable<Runtime> } = new Map();
+let relayout = () => {};
+let webglLosses: number[] = [];
+/** DOM renderer až do reštartu: WebGL nejde alebo GPU padá opakovane. */
+let webglOff = false;
+let retry: ReturnType<typeof setTimeout> | undefined;
+let retryAttempt = 0;
+
+/** Terminály, ktorým sa pri páde GPU zahodí WebGL, a prekreslenie, ktoré ho vráti. */
+export function initWebglRecovery(runtimes: { values(): Iterable<Runtime> }, layout: () => void) {
+  webglRuntimes = runtimes;
+  relayout = layout;
+}
+
+function dropAllWebgl() {
+  for (const rt of webglRuntimes.values()) {
+    const gl = rt.webgl;
+    rt.webgl = undefined;
+    gl?.dispose();
+  }
+}
+
+function webglFailed() {
+  dropAllWebgl();
+  const now = Date.now();
+  webglLosses = recordWebglLoss(webglLosses, now);
+  if (webglGivenUp(webglLosses, now)) {
+    webglOff = true;
+    clearTimeout(retry);
+    retry = undefined;
+    return;
+  }
+  if (retry === undefined) scheduleWebglRetry();
+}
+
+function scheduleWebglRetry() {
+  const delay = WEBGL_RETRY_DELAYS_MS[retryAttempt++];
+  if (delay === undefined) { webglOff = true; return; }
+  retry = setTimeout(() => {
+    // Skryté okno počká; Chromium obnovuje canvasy až po zobrazení.
+    if (document.hidden) {
+      document.addEventListener("visibilitychange", () => { retry = undefined; scheduleWebglRetry(); }, { once: true });
+      retryAttempt--;
+      return;
+    }
+    retry = undefined;
+    if (webglAvailable()) {
+      retryAttempt = 0;
+      relayout();
+    } else {
+      scheduleWebglRetry();
+    }
+  }, delay);
+}
+
+/** Po opakovanom páde GPU Chromium WebGL na chvíľu zablokuje a `getContext` vráti null. */
+function webglAvailable(): boolean {
+  const gl = document.createElement("canvas").getContext("webgl2");
+  if (!gl) return false;
+  const ok = !gl.isContextLost();
+  gl.getExtension("WEBGL_lose_context")?.loseContext();
+  return ok;
+}
+
 export function attachWebgl(rt: Runtime) {
-  if (webglFailed || rt.webglLost) return;
+  if (webglOff || retry !== undefined || rt.webgl) return;
   let gl: WebglAddon | undefined;
   const lose = () => {
-    if (!gl || rt.webgl !== gl) return;
-    rt.webglLost = true;
-    if (++webglLosses >= 3) webglFailed = true;
-    gl.dispose();
-    rt.webgl = undefined;
+    if (gl && rt.webgl === gl) webglFailed();
   };
   try {
     gl = new WebglAddon();
@@ -53,16 +111,14 @@ export function attachWebgl(rt: Runtime) {
     const before = new Set(rt.host.querySelectorAll("canvas"));
     rt.term.loadAddon(gl);
     rt.webgl = gl;
-    // Po resete GPU (napr. TDR ovládača) addon čaká na obnovenie kontextu, ale atlas písma je
-    // zdieľaný medzi terminálmi a po obnovení ostanú ostatné terminály s rozbitými glyfmi.
-    // Kontext preto pustíme hneď pri strate a terminál prejde na DOM renderer.
+    // Addon by na obnovenie kontextu čakal 3 s s prázdnym canvasom; pustíme ho hneď.
     for (const canvas of rt.host.querySelectorAll("canvas")) {
       if (!before.has(canvas)) canvas.addEventListener("webglcontextlost", lose, { once: true });
     }
   } catch {
-    webglFailed = true;
+    rt.webgl = undefined;
     gl?.dispose();
-    rt.webgl = undefined; // DOM renderer stačí
+    webglFailed();
   }
 }
 

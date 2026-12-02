@@ -1,4 +1,4 @@
-import { createTerminalFactory, attachWebgl, fitTerminal, reclaimSize, type Runtime } from "./terminal-runtime.ts";
+import { createTerminalFactory, attachWebgl, initWebglRecovery, fitTerminal, reclaimSize, type Runtime } from "./terminal-runtime.ts";
 import { createTerminalLifecycle, type OutputChunk } from "./terminal-lifecycle.ts";
 import { createAgentMonitor } from "./agent-monitor.ts";
 import { createAgentUpdates } from "./agent-updates.ts";
@@ -229,6 +229,7 @@ const WEBGL_BUDGET = 10;
 let webglRecent: string[] = [];
 const fitSoon = onNextFrame(fitVisible);
 const paneLayout = createPaneLayout($("#stage"), fitSoon, save);
+initWebglRecovery(runtimes, () => layout());
 
 function visibleIds(): string[] {
   if (zoomedId && state.ui.grid && runtimes.has(zoomedId)) return [zoomedId];
