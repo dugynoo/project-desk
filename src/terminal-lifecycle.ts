@@ -8,6 +8,8 @@ export type { OutputChunk };
 /** Minimal resources needed for process lifetime; also usable without a DOM in tests. */
 export interface LifecycleRuntime extends MonitoredRuntime {
   outputId?: string;
+  /** Tauri kanál výstupu; jeho callback ostane registrovaný, kým Rust kanál neukončí. */
+  output?: { onmessage: (chunk: OutputChunk) => void };
   term: {
     cols: number; rows: number;
     write(data: string, done?: () => void): void;
@@ -59,10 +61,16 @@ export function createTerminalLifecycle<R extends LifecycleRuntime>({ getState, 
   toast, confirmBox, onSpawned }: Dependencies<R>) {
   const session = (id: string) => getState().sessions.find(s => s.id === id);
   const project = (id: string) => getState().projects.find(p => p.id === id);
+  /** Bez toho by callback kanála v `__TAURI_INTERNALS__` držal zatvorený terminál aj s históriou. */
+  function releaseOutput(rt: R) {
+    if (rt.output) rt.output.onmessage = () => {};
+    rt.output = undefined;
+  }
   function disposeRuntime(id: string) {
     const rt = runtimes.get(id);
     if (!rt) return;
     if (rt.outputId) void invoke("pty_output_cancel", { outputId: rt.outputId }).catch(console.error);
+    releaseOutput(rt);
     clearTimeout(rt.colsTimer);
     rt.webgl?.dispose();
     rt.term.dispose();
@@ -132,9 +140,11 @@ export function createTerminalLifecycle<R extends LifecycleRuntime>({ getState, 
     }
 
     if (rt.outputId) void invoke("pty_output_cancel", { outputId: rt.outputId }).catch(console.error);
+    releaseOutput(rt);
     const outputId = crypto.randomUUID();
     rt.outputId = outputId;
     const output = createOutput();
+    rt.output = output;
     output.onmessage = (chunk) => {
       if (rt.outputId !== outputId || runtimes.get(s.id) !== rt) return;
       const through = chunk.ack;

@@ -99,6 +99,20 @@ function webglAvailable(): boolean {
   return ok;
 }
 
+/**
+ * addon-webgl 0.19 pri dispose nezruší interval blikania kurzora (manažér nie je registrovaný,
+ * v xterm.js master opravené). Interval by bežal navždy a držal celý zatvorený terminál
+ * aj s históriou, preto ho zrušíme pred dispose sami.
+ */
+function stopCursorBlinkOnDispose(gl: WebglAddon) {
+  const internals = gl as unknown as { _renderer?: { _cursorBlinkStateManager?: { clear(): void } } };
+  const dispose = gl.dispose.bind(gl);
+  gl.dispose = () => {
+    internals._renderer?._cursorBlinkStateManager?.clear();
+    dispose();
+  };
+}
+
 export function attachWebgl(rt: Runtime) {
   if (webglOff || retry !== undefined || rt.webgl) return;
   let gl: WebglAddon | undefined;
@@ -107,6 +121,7 @@ export function attachWebgl(rt: Runtime) {
   };
   try {
     gl = new WebglAddon();
+    stopCursorBlinkOnDispose(gl);
     gl.onContextLoss(lose);
     const before = new Set(rt.host.querySelectorAll("canvas"));
     rt.term.loadAddon(gl);

@@ -118,10 +118,13 @@ test("explicit close archives only after exit and releases terminal resources", 
   const f = fixture();
   const s = f.state.sessions[0];
   await f.lifecycle.start(s);
+  const handler = f.channels[0].onmessage;
   await f.lifecycle.closeSession(s);
   assert.equal(f.rt.closing, true);
   assert.equal(f.state.sessions.length, 1);
   f.lifecycle.onExit(s.id, 0);
+  // Tauri keeps the channel callback registered; its handler must not keep the closed terminal alive.
+  assert.notEqual(f.channels[0].onmessage, handler);
   assert.equal(f.state.sessions.length, 0);
   assert.equal(f.state.closedSessions[0].id, s.id);
   assert.equal(f.runtimes.size, 0);
