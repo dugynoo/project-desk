@@ -1,2 +1,5 @@
-- macOS: the app is now properly signed in both the download and the update, so macOS grants permissions such as Accessibility and Screen Recording again. After this update, remove Project Desk from those lists in System Settings and add it back; this repeats after each future update.
-- Phone chat for Codex sessions shows your messages and Codex's replies again, plus readable steps instead of raw code: commands, edited files, web searches, MCP tools and questions.
+- Much lower CPU and GPU use while an agent is working: the pulsing status dot no longer redraws the window on every screen refresh (on high refresh rate monitors it used up to a third of a CPU core).
+- Terminals return to fast GPU rendering a few seconds after a graphics driver reset or GPU crash instead of staying on the slower fallback until restart. If the crash repeats, it can take about two minutes.
+- Claude sessions waiting on a Monitor show as running in the background, and a background task that finishes right away no longer leaves the session stuck in that state.
+- Interrupting Claude with Esc marks the turn as done.
+- When an agent exits back to its shell, mouse clicks and window focus no longer type stray characters into the terminal.
