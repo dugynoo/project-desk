@@ -1,5 +1,1 @@
-- Much lower CPU and GPU use while an agent is working: the pulsing status dot no longer redraws the window on every screen refresh (on high refresh rate monitors it used up to a third of a CPU core).
-- Terminals return to fast GPU rendering a few seconds after a graphics driver reset or GPU crash instead of staying on the slower fallback until restart. If the crash repeats, it can take about two minutes.
-- Claude sessions waiting on a Monitor show as running in the background, and a background task that finishes right away no longer leaves the session stuck in that state.
-- Interrupting Claude with Esc marks the turn as done.
-- When an agent exits back to its shell, mouse clicks and window focus no longer type stray characters into the terminal.
+﻿- Closed terminals are freed from memory. Previously each closed session kept its terminal, output history and GPU canvas, so memory use kept growing the longer the app ran.
