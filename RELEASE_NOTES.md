@@ -1,1 +1,3 @@
-﻿- Folder paths printed in a terminal are now links: Ctrl+click opens the folder in Explorer, Finder or your file manager, and right-click offers to copy the path. Paths with spaces work too. A link that leads to an app is only shown in its folder, never launched.
+- Phone remote: rename or close a session from the ⋯ menu in its header or by long-pressing it. Closing asks first if the agent is still running, and the session goes to the recently closed history.
+- Phone remote: + next to a project now lists its recently closed sessions; tap one to reopen it and continue the conversation.
+- Remote chat: paste an image into the message field, or drop one on the session in a desktop browser, to attach it like the + button.
