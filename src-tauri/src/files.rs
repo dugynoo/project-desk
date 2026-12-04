@@ -116,12 +116,19 @@ pub fn reveal(path: &str) -> Result<(), String> {
 
 /// Otvorí priečinok projektu v Prieskumníkovi, Finderi alebo správcovi súborov.
 /// Priečinok s príponou balíka (napr. `.app`) by sa spustil, ten len ukážeme v nadradenom.
+/// A directory the opener would launch instead of showing (macOS `.app` and similar). The path
+/// can come from terminal output, so a symlink `docs -> Payload.app` is judged by its target too.
+fn is_bundle(p: &Path) -> bool {
+    let bundle = |p: &Path| is_runnable(p) && p.extension().is_some();
+    bundle(p) || std::fs::canonicalize(p).map_or(true, |target| bundle(&target))
+}
+
 pub fn open_folder(path: &str) -> Result<(), String> {
     let p = Path::new(path);
     if !p.is_absolute() || !p.is_dir() {
         return Err(format!("folder.missing: {path}"));
     }
-    let opened = if is_runnable(p) && p.extension().is_some() {
+    let opened = if is_bundle(p) {
         tauri_plugin_opener::reveal_item_in_dir(p)
     } else {
         tauri_plugin_opener::open_path(p, None::<&str>)
@@ -179,6 +186,21 @@ mod tests {
         for path in ["relative", &f.path("missing"), &file] {
             assert!(super::open_folder(path).unwrap_err().starts_with("folder.missing: "), "{path}");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn folder_symlink_to_a_bundle_is_a_bundle() {
+        let f = Fixture::new();
+        let app = f.path("Payload.app");
+        let docs = f.path("docs");
+        let plain = f.path("plain");
+        std::fs::create_dir(&app).unwrap();
+        std::fs::create_dir(&plain).unwrap();
+        std::os::unix::fs::symlink(&app, &docs).unwrap();
+        assert!(super::is_bundle(Path::new(&app)));
+        assert!(super::is_bundle(Path::new(&docs)));
+        assert!(!super::is_bundle(Path::new(&plain)));
     }
 
     #[cfg(unix)]
