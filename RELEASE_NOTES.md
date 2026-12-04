@@ -1,1 +1,1 @@
-﻿- Closed terminals are freed from memory. Previously each closed session kept its terminal, output history and GPU canvas, so memory use kept growing the longer the app ran.
+﻿- Folder paths printed in a terminal are now links: Ctrl+click opens the folder in Explorer, Finder or your file manager, and right-click offers to copy the path. Paths with spaces work too.
