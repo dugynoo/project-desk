@@ -425,6 +425,16 @@ fn resolve_file(cwd: String, candidate: String) -> Option<String> {
     p.is_file().then(|| p.to_string_lossy().into_owned())
 }
 
+/// Cesta k priečinku z výstupu terminálu → existujúci priečinok (relatívne k projektu alebo absolútne).
+#[tauri::command(async)]
+fn resolve_dir(cwd: String, candidate: String) -> Option<String> {
+    if candidate.len() > 1024 || leaves_drive(&candidate) {
+        return None;
+    }
+    let p = Path::new(&cwd).join(&candidate);
+    p.is_dir().then(|| p.to_string_lossy().into_owned())
+}
+
 /// Windows: a UNC or device path (`\\host\share`) replaces the project directory when joined, and
 /// even `is_file()` on it connects to that host and sends the user's NTLM credentials. Terminal
 /// output decides these candidates, so only drive and relative paths are resolved.
@@ -583,6 +593,7 @@ pub fn run() {
             cli::check_cli,
             cli::codex_no_daemon,
             resolve_file,
+            resolve_dir,
             find_codex_session,
             recover_codex_session,
             list_conversations,
@@ -612,3 +623,22 @@ pub fn run() {
     });
 }
 
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn resolve_dir_finds_only_directories() {
+        let root = std::env::temp_dir().join(format!("project-desk-dir-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(root.join("out")).unwrap();
+        std::fs::write(root.join("plain-file"), b"").unwrap();
+        let cwd = root.to_string_lossy().into_owned();
+        assert!(super::resolve_dir(cwd.clone(), "out".into()).is_some());
+        assert!(super::resolve_dir(cwd.clone(), root.join("out").to_string_lossy().into_owned()).is_some());
+        assert!(super::resolve_dir(cwd.clone(), "plain-file".into()).is_none());
+        assert!(super::resolve_dir(cwd.clone(), "missing".into()).is_none());
+        if cfg!(windows) {
+            assert!(super::resolve_dir(cwd, r"\host\share".into()).is_none());
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}

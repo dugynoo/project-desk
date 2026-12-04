@@ -893,6 +893,40 @@ export function findFileRefs(text: string, root?: string): FileRef[] {
   return out.sort((a, b) => a.index - b.index);
 }
 
+/** Znak názvu priečinka; jednu medzeru pripustíme, ak za ňou pokračuje názov. */
+const DIR_CHAR = String.raw`[^\s\\/:*?"<>|'${BACKTICK}()\[\]{},;]`;
+/** Segment s medzerami; relatívna cesta má prvý segment bez nich, aby nepohltila slová pred sebou. */
+const DIR_SEG = String.raw`${DIR_CHAR}(?:${DIR_CHAR}| (?=${DIR_CHAR}))*`;
+const DIR_RE = new RegExp(
+  String.raw`(?:[A-Za-z]:[\\/]|\.{1,2}[\\/]|[\\/])${DIR_SEG}(?:[\\/]${DIR_SEG})*[\\/]?` +
+    String.raw`|${DIR_CHAR}+[\\/](?:${DIR_SEG}(?:[\\/]${DIR_SEG})*[\\/]?)?`,
+  "gu",
+);
+const MAX_DIR_ALTERNATIVES = 6;
+
+/**
+ * Kandidáti na cesty k priečinkom v riadku terminálu (`C:\Users\a\out`, `/tmp/x`, `src/components/`).
+ * Názov môže obsahovať medzery, preto každá skupina ponúka varianty od najdlhšieho; platí prvý,
+ * ktorý backend nájde ako priečinok. Cesta musí obsahovať oddeľovač, inak by bolo odkazom každé slovo.
+ */
+export function findDirRefs(text: string): FileRef[][] {
+  const groups: FileRef[][] = [];
+  for (const m of text.matchAll(DIR_RE)) {
+    const index = m.index ?? 0;
+    if (/[\w-]:\/{0,2}\S*$/.test(text.slice(0, index)) || /^\/\//.test(m[0])) continue;
+    if (/[\p{L}\p{N}_]$/u.test(text.slice(0, index))) continue;
+    const alternatives: FileRef[] = [];
+    let end = m[0].length;
+    while (end > 0 && alternatives.length < MAX_DIR_ALTERNATIVES) {
+      const path = m[0].slice(0, end).replace(/[.!?]+$/, "");
+      if (/[\\/]/.test(path) && /[^\\/.]/.test(path)) alternatives.push({ index, length: path.length, path });
+      end = m[0].lastIndexOf(" ", end - 1);
+    }
+    if (alternatives.length) groups.push(alternatives);
+  }
+  return groups;
+}
+
 export interface AgentStats {
   model?: string | null;
   inputTokens: number;

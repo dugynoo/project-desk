@@ -5,7 +5,7 @@ import { writeClipboard } from "./clipboard.ts";
 import { call } from "./ipc.ts";
 import { popupMenu, type MenuItem } from "./dom.ts";
 import { errorText, type Key, t } from "./i18n.ts";
-import { fileOpenTarget, findFileRefs, hyperlinkTarget, linkEditorMode, relativePath, type EditorInfo, type PersistedState, type Session } from "./model.ts";
+import { fileOpenTarget, findDirRefs, findFileRefs, hyperlinkTarget, linkEditorMode, relativePath, type EditorInfo, type PersistedState, type Session } from "./model.ts";
 import type { Runtime } from "./terminal-runtime.ts";
 import type { createDialogs } from "./dialogs.ts";
 
@@ -107,15 +107,24 @@ export function createFileLinks({ getState, platform, toast, confirmBox, editorV
   }
 
   const resolved = new Map<string, string | null>();
-  async function resolveFile(cwd: string, candidate: string): Promise<string | null> {
-    const key = `${cwd}\n${candidate}`;
+  async function resolvePath(command: "resolve_file" | "resolve_dir", cwd: string, candidate: string): Promise<string | null> {
+    const key = `${command}\n${cwd}\n${candidate}`;
     if (resolved.has(key)) return resolved.get(key)!;
-    const file = await call("resolve_file", { cwd, candidate }).catch(() => null);
+    const file = await call(command, { cwd, candidate }).catch(() => null);
     if (resolved.size > 2000) resolved.clear();
     // Neexistujúce cesty si pamätáme len chvíľu, súbor môže agent práve vytvoriť.
     resolved.set(key, file);
     if (!file) window.setTimeout(() => resolved.delete(key), 10_000);
     return file;
+  }
+  const resolveFile = (cwd: string, candidate: string) => resolvePath("resolve_file", cwd, candidate);
+  /** Prvý variant cesty (od najdlhšieho), ktorý je existujúci priečinok. */
+  async function resolveDir(cwd: string, alternatives: readonly { path: string }[]) {
+    for (const [i, alt] of alternatives.entries()) {
+      const dir = await resolvePath("resolve_dir", cwd, alt.path);
+      if (dir) return { dir, i };
+    }
+    return undefined;
   }
 
   /** Ctrl+klik na URL otvorí prehliadač, na cestu k súboru editor alebo predvolenú aplikáciu. Pravý klik ukáže menu. */
@@ -149,7 +158,12 @@ export function createFileLinks({ getState, platform, toast, confirmBox, editorV
         if (!target || !wantsOpen(e)) return;
         if ("url" in target) return openLink(target.url);
         const p = project(s.projectId);
-        if (p) void resolveFile(p.path, target.path).then(file => { if (file) openFile(file, target.line); });
+        if (!p) return;
+        void resolveFile(p.path, target.path).then(async file => {
+          if (file) return openFile(file, target.line);
+          const found = await resolveDir(p.path, [target]);
+          if (found) openFolder(found.dir);
+        });
       },
       hover: (_e, uri) => {
         const target = hyperlinkTarget(uri);
@@ -157,7 +171,15 @@ export function createFileLinks({ getState, platform, toast, confirmBox, editorV
         if ("url" in target) return hover("link.urlHint", { url: target.url });
         const p = project(s.projectId);
         const seq = hoverSeq;
-        if (p) void resolveFile(p.path, target.path).then(file => { if (file && seq === hoverSeq) hover("link.fileHint", { file, line: target.line }); });
+        if (!p) return;
+        void resolveFile(p.path, target.path).then(async file => {
+          if (file) {
+            if (seq === hoverSeq) hover("link.fileHint", { file, line: target.line });
+            return;
+          }
+          const found = await resolveDir(p.path, [target]);
+          if (found && seq === hoverSeq) hover("link.folderHint", { dir: found.dir });
+        });
       },
       leave,
     };
@@ -165,10 +187,15 @@ export function createFileLinks({ getState, platform, toast, confirmBox, editorV
       provideLinks(y, callback) {
         const p = project(s.projectId);
         const text = rt.term.buffer.active.getLine(y - 1)?.translateToString(true) ?? "";
-        const refs = p ? findFileRefs(text, p.path) : [];
-        if (!refs.length) return callback(undefined);
-        void Promise.all(refs.map((r) => resolveFile(p!.path, r.path))).then((resolved) => {
-          const links = refs.flatMap((r, i) => {
+        if (!p) return callback(undefined);
+        const refs = findFileRefs(text, p.path);
+        const dirRefs = findDirRefs(text);
+        if (!refs.length && !dirRefs.length) return callback(undefined);
+        void Promise.all([
+          Promise.all(refs.map((r) => resolveFile(p.path, r.path))),
+          Promise.all(dirRefs.map((group) => resolveDir(p.path, group))),
+        ]).then(([resolved, dirs]) => {
+          const fileLinks = refs.flatMap((r, i) => {
             const file = resolved[i];
             if (!file) return [];
             return [
@@ -183,6 +210,25 @@ export function createFileLinks({ getState, platform, toast, confirmBox, editorV
               },
             ];
           });
+          const dirLinks = dirRefs.flatMap((group, i) => {
+            const found = dirs[i];
+            if (!found) return [];
+            const r = group[found.i];
+            // Cesta k súboru vyhráva nad priečinkom v tom istom texte.
+            if (fileLinks.some(l => l.range.start.x - 1 < r.index + r.length && l.range.end.x > r.index)) return [];
+            return [
+              {
+                range: { start: { x: r.index + 1, y }, end: { x: r.index + r.length, y } },
+                text: text.slice(r.index, r.index + r.length),
+                activate: (e: MouseEvent) => {
+                  if (wantsOpen(e)) openFolder(found.dir);
+                },
+                hover: () => hover("link.folderHint", { dir: found.dir }),
+                leave,
+              },
+            ];
+          });
+          const links = [...fileLinks, ...dirLinks];
           callback(links.length ? links : undefined);
         });
       },
@@ -195,6 +241,7 @@ export function createFileLinks({ getState, platform, toast, confirmBox, editorV
       // macOS posiela Ctrl+klik ako pravý klik (bez click), takže ho tu otvoríme rovnako ako na iných systémoch.
       if (e.ctrlKey && platform() === "macos") {
         if ("url" in link) openLink(link.url);
+        else if ("dir" in link) openFolder(link.dir);
         else openFile(link.file, link.line);
         return;
       }
@@ -203,6 +250,16 @@ export function createFileLinks({ getState, platform, toast, confirmBox, editorV
           [t("menu.openLink"), () => openLink(link.url)],
           [t("menu.copyLink"), () => void writeClipboard(link.url)],
         ]);
+        return;
+      }
+      if ("dir" in link) {
+        const rel = relativePath(project(s.projectId)?.path ?? "", link.dir);
+        const items: MenuItem[] = [
+          [openFolderLabel(), () => openFolder(link.dir)],
+          [t("menu.copyPath"), () => void writeClipboard(link.dir)],
+        ];
+        if (rel) items.push([t("menu.copyRelative"), () => void writeClipboard(rel)]);
+        popupMenu(e.clientX, e.clientY, items);
         return;
       }
       const rel = relativePath(project(s.projectId)?.path ?? "", link.file);

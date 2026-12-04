@@ -27,7 +27,7 @@ export interface Runtime extends MonitoredRuntime {
   /** Mobil prebral veľkosť PTY; desktop ju vráti pri vlastnej aktivite. */
   remoteSized?: boolean;
   /** Odkaz pod myšou, pre menu na pravom kliku. */
-  hoverLink?: { url: string } | { file: string; line?: number };
+  hoverLink?: { url: string } | { file: string; line?: number } | { dir: string };
 }
 
 // Po páde GPU (TDR ovládača, pád GPU procesu WebView) stratia kontext všetky terminály. Atlas

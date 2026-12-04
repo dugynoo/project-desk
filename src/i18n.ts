@@ -277,6 +277,7 @@ const en = {
   "link.openFailed": "Could not open link: {detail}",
   "link.urlHint": "Ctrl+click opens the link, right-click for more",
   "link.fileHint": "Ctrl+click opens the file, right-click for more",
+  "link.folderHint": "Ctrl+click opens the folder, right-click for more",
 
   "close.title": "Close terminal?",
   "close.body": "“{title}” will stop, along with the process running in it. The item disappears from the list.",
@@ -846,6 +847,7 @@ const sk: Record<Key, string> = {
   "link.openFailed": "Odkaz sa nepodarilo otvoriť: {detail}",
   "link.urlHint": "Ctrl+klik otvorí odkaz, pravý klik ponúkne viac",
   "link.fileHint": "Ctrl+klik otvorí súbor, pravý klik ponúkne viac",
+  "link.folderHint": "Ctrl+klik otvorí priečinok, pravý klik ponúkne viac",
 
   "close.title": "Zavrieť terminál?",
   "close.body": "„{title}“ sa ukončí vrátane procesu, ktorý v ňom beží. Položka zmizne zo zoznamu.",
@@ -1412,6 +1414,7 @@ const cs: Record<Key, string> = {
   "link.openFailed": "Odkaz se nepodařilo otevřít: {detail}",
   "link.urlHint": "Ctrl+klik otevře odkaz, pravý klik nabídne víc",
   "link.fileHint": "Ctrl+klik otevře soubor, pravý klik nabídne víc",
+  "link.folderHint": "Ctrl+klik otevře složku, pravý klik nabídne víc",
 
   "close.title": "Zavřít terminál?",
   "close.body": "„{title}“ se ukončí včetně procesu, který v něm běží. Položka zmizí ze seznamu.",

@@ -42,6 +42,7 @@ import {
   emptyState,
   codexStatusAfter,
   codexPollEvents,
+  findDirRefs,
   findFileRefs,
   hyperlinkTarget,
   formatTokens,
@@ -681,6 +682,21 @@ test("absolútne cesty s medzerami pod koreňom projektu", () => {
   // Bez prípony nejde o súbor; zvyšok riadku sa nepridá.
   assert.deepEqual(refs("adresár C:\\Users\\a\\new-project video\\out je prázdny"), []);
   assert.deepEqual(findFileRefs("x /p/a b.md", "/p").map((r) => r.path), ["/p/a b.md"]);
+});
+
+test("cesty k priečinkom v texte terminálu", () => {
+  const dirs = (s: string) => findDirRefs(s).map(group => group.map(r => r.path));
+  assert.deepEqual(dirs("Uložené do C:\\Users\\a\\out."), [["C:\\Users\\a\\out"]]);
+  assert.deepEqual(dirs("pozri /tmp/build/ a src/components"), [["/tmp/build/"], ["src/components"]]);
+  // Medzery: najprv najdlhší variant, potom kratšie.
+  assert.deepEqual(dirs("v C:\\Users\\a\\My Projects\\x je to"), [[
+    "C:\\Users\\a\\My Projects\\x je to", "C:\\Users\\a\\My Projects\\x je", "C:\\Users\\a\\My Projects\\x", "C:\\Users\\a\\My",
+  ]]);
+  // Slová bez oddeľovača ani URL nie sú priečinky.
+  assert.deepEqual(dirs("hotovo, pozri https://example.com/a/b"), []);
+  assert.deepEqual(dirs("ide o .. a / ."), []);
+  const [ref] = findDirRefs("x D:/data/out!")[0];
+  assert.equal("x D:/data/out!".slice(ref.index, ref.index + ref.length), "D:/data/out");
 });
 
 test("formátovanie tokenov", () => {

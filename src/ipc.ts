@@ -68,6 +68,7 @@ export interface Commands {
   check_cli: { args: { commands: [string, string, string]; shell: string }; result: CliCheck[] };
   codex_no_daemon: { args: { command: string; shell: string }; result: boolean };
   resolve_file: { args: { cwd: string; candidate: string }; result: string | null };
+  resolve_dir: { args: { cwd: string; candidate: string }; result: string | null };
   find_codex_session: { args: { cwd: string; sinceMs: number; exclude: string[] }; result: string | null };
   recover_codex_session: { args: { cwd: string; createdMs: number; exclude: string[] }; result: string | null };
   list_conversations: { args: { provider: string; cwd: string }; result: Conversation[] };
