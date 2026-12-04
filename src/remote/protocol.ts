@@ -21,6 +21,9 @@ export type ClientMsg =
   | { type: "resize"; id: string; cols: number; rows: number }
   | { type: "pause"; id: string }
   | { type: "start"; id: string }
+  | { type: "close"; id: string }
+  | { type: "restore"; id: string }
+  | { type: "rename"; id: string; title: string }
   | { type: "chatOpen"; id: string }
   | { type: "chatClose"; id: string }
   | { type: "image"; id: string; data: string }

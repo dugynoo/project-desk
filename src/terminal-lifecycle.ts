@@ -274,16 +274,17 @@ export function createTerminalLifecycle<R extends LifecycleRuntime>({ getState, 
     if (restartNote && !rt?.closing && !systemShutdown) void start(s, false);
   }
 
-  async function closeSession(s: Session) {
+  /** `confirm = false`: potvrdil to už niekto inde (mobil). */
+  async function closeSession(s: Session, confirm = true) {
     if (pendingStarts.has(s.id)) { toast(t("background.starting")); return; }
     const rt = runtimes.get(s.id);
+    const confirmed = async () => !confirm || await confirmBox(t("close.title"), t("close.body", { title: s.title }), t("common.close"));
     if (s.background && !rt?.running) {
-      if (!(await confirmBox(t("close.title"), t("close.body", { title: s.title }), t("common.close")))) return;
+      if (!(await confirmed())) return;
       try { await invoke("pty_kill", { id: s.id }); } catch (e) { toast(errorText(e)); return; }
     }
     if (rt?.running) {
-      const ok = await confirmBox(t("close.title"), t("close.body", { title: s.title }), t("common.close"));
-      if (!ok) return;
+      if (!(await confirmed())) return;
       // It may have exited while the confirmation dialog was open.
       if (rt.running) {
         rt.closing = true;

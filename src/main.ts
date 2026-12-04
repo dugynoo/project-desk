@@ -129,6 +129,7 @@ function renderStatusSoon() {
 const remote = createRemoteBridge({
   getState: () => state, runtimes, statusOf, toast, save,
   canPause: s => canPause(s), pauseSession: (s, confirm) => pauseSession(s, confirm), start: (s, focus) => start(s, focus),
+  closeSession: s => closeSession(s, false), renderPaneHeads: () => renderPaneHeads(),
   markSessionRead: id => markSessionRead(id), renderSidebar: () => renderSidebar(),
   createSession: (p, provider, id) => {
     const s = addSession(p, provider, id);

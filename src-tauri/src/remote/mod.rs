@@ -106,6 +106,7 @@ pub fn events(app: AppHandle) -> server::Events {
             RemoteEvent::Action { id, action } => {
                 app.emit("remote-action", serde_json::json!({ "id": id, "action": action.as_str() }))
             }
+            RemoteEvent::Rename { id, title } => app.emit("remote-rename", serde_json::json!({ "id": id, "title": title })),
             RemoteEvent::Create { id, project, provider } => {
                 app.emit("remote-create", serde_json::json!({ "id": id, "project": project, "provider": provider }))
             }

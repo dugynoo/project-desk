@@ -48,7 +48,7 @@ impl RemotePty for crate::pty::PtyManager {
 /// Statický súbor mobilnej stránky podľa cesty (bez úvodného `/`, s prípadným `?query`): obsah a MIME typ.
 pub type Assets = Arc<dyn Fn(&str) -> Option<(Vec<u8>, String)> + Send + Sync>;
 
-/// Udalosti pre desktop: `remote-watching` `{ ids }`, `remote-size` `{ id }` a `remote-action` `{ id, action }`.
+/// Udalosti pre desktop: `remote-watching` `{ ids }`, `remote-size` `{ id }`, `remote-action` `{ id, action }` a `remote-rename` `{ id, title }`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RemoteEvent {
     Watching { ids: Vec<String> },
@@ -56,6 +56,7 @@ pub enum RemoteEvent {
     /// Mobil zavrel terminál a veľkosť bola jeho: desktop si ju vezme späť.
     SizeReleased { id: String },
     Action { id: String, action: SessionAction },
+    Rename { id: String, title: String },
     /// Mobil chce novú session (`id` je UUID od mobilu).
     Create { id: String, project: String, provider: &'static str },
     PushSubscribe { endpoint: String, p256dh: String, auth: String },
@@ -67,6 +68,8 @@ pub enum RemoteEvent {
 pub enum SessionAction {
     Pause,
     Start,
+    Close,
+    Restore,
 }
 
 impl SessionAction {
@@ -74,11 +77,16 @@ impl SessionAction {
         match self {
             SessionAction::Pause => "pause",
             SessionAction::Start => "start",
+            SessionAction::Close => "close",
+            SessionAction::Restore => "restore",
         }
     }
 }
 
 pub type Events = Arc<dyn Fn(RemoteEvent) + Send + Sync>;
+
+/// Najdlhší názov session z mobilu.
+const MAX_TITLE_CHARS: usize = 200;
 
 /// Ping každých `interval`; klient, od ktorého nič nepríde za `timeout`, sa odpojí.
 /// Peer TCP je lokálny tailscaled, takže stratený mobil by inak socket držal otvorený navždy.
@@ -623,6 +631,22 @@ impl Conn {
                 (self.s.events)(RemoteEvent::Action { id, action: SessionAction::Start });
                 true
             }
+            ClientMsg::Close { id } => {
+                (self.s.events)(RemoteEvent::Action { id, action: SessionAction::Close });
+                true
+            }
+            ClientMsg::Restore { id } => {
+                (self.s.events)(RemoteEvent::Action { id, action: SessionAction::Restore });
+                true
+            }
+            ClientMsg::Rename { id, title } => {
+                let title = title.trim();
+                if title.is_empty() || title.chars().count() > MAX_TITLE_CHARS || title.chars().any(char::is_control) {
+                    return self.error(&id, "remote.renameFailed".into()).await;
+                }
+                (self.s.events)(RemoteEvent::Rename { id, title: title.to_owned() });
+                true
+            }
             ClientMsg::Create { id, project, provider } => {
                 if uuid::Uuid::parse_str(&id).is_err() || project.is_empty() || project.len() > 200 {
                     return self.error(&id, "remote.createFailed".into()).await;
@@ -922,6 +946,29 @@ mod tests {
         assert_eq!(event(&mut h, is_action).await, RemoteEvent::Action { id: "s".into(), action: SessionAction::Pause });
         send(&mut ws, json!({"type": "start", "id": "s"})).await;
         assert_eq!(event(&mut h, is_action).await, RemoteEvent::Action { id: "s".into(), action: SessionAction::Start });
+        send(&mut ws, json!({"type": "close", "id": "s"})).await;
+        assert_eq!(event(&mut h, is_action).await, RemoteEvent::Action { id: "s".into(), action: SessionAction::Close });
+        send(&mut ws, json!({"type": "restore", "id": "s"})).await;
+        assert_eq!(event(&mut h, is_action).await, RemoteEvent::Action { id: "s".into(), action: SessionAction::Restore });
+    }
+
+    #[tokio::test]
+    async fn rename_is_trimmed_and_validated() {
+        let mut h = harness().await;
+        let mut ws = connect(&h).await;
+        for bad in ["   ", "a\nb", &"x".repeat(201)] {
+            send(&mut ws, json!({"type": "rename", "id": "s", "title": bad})).await;
+            loop {
+                let m = next(&mut ws).await.unwrap();
+                if m["type"] == "error" {
+                    assert_eq!(m["code"], "remote.renameFailed");
+                    break;
+                }
+            }
+        }
+        send(&mut ws, json!({"type": "rename", "id": "s", "title": "  Oprava  "})).await;
+        let is_rename = |e: &RemoteEvent| matches!(e, RemoteEvent::Rename { .. });
+        assert_eq!(event(&mut h, is_rename).await, RemoteEvent::Rename { id: "s".into(), title: "Oprava".into() });
     }
 
     #[tokio::test]

@@ -1,6 +1,6 @@
 import { call, on } from "./ipc.ts";
 import { errorText } from "./i18n.ts";
-import { remoteChatSources, remoteSnapshot, upsertPushSubscription, type PersistedState, type Project, type Session, type Status } from "./model.ts";
+import { remoteChatSources, remoteSnapshot, renameSession, restoreSession, upsertPushSubscription, type PersistedState, type Project, type Session, type Status } from "./model.ts";
 import type { RemoteStatus } from "./remote/protocol.ts";
 import { reclaimSize, type Runtime } from "./terminal-runtime.ts";
 import { createVapidKeys, encryptPayload, toBase64, vapidAuthorization } from "./web-push.ts";
@@ -12,6 +12,9 @@ interface Dependencies {
   canPause(s: Session): boolean;
   pauseSession(s: Session, confirm: boolean): Promise<unknown>;
   start(s: Session, focus: boolean): Promise<unknown>;
+  /** Ako Zavrieť na desktope, bez dialógu: mobil sa už opýtal. */
+  closeSession(s: Session): Promise<unknown>;
+  renderPaneHeads(): void;
   /** New session from the phone; it starts without taking the desktop's view. */
   createSession(p: Project, provider: "claude" | "codex", id: string): void;
   /** true = the saved state changed. */
@@ -125,12 +128,29 @@ export function createRemoteBridge(deps: Dependencies) {
       if (changed) deps.save();
       deps.renderSidebar();
     });
-    // Mobil potvrdil pozastavenie sám; spustenie znova je to isté ako ↻ na desktope.
+    // Mobil potvrdil pozastavenie a zatvorenie sám; spustenie znova je to isté ako ↻ na desktope.
     await on("remote-action", payload => {
+      if (payload.action === "restore") {
+        // Z histórie ako na desktope, len bez prepnutia pohľadu desktopu.
+        const restored = restoreSession(getState(), payload.id);
+        if (!restored) return;
+        deps.save();
+        deps.renderSidebar();
+        void deps.start(restored, false);
+        return;
+      }
       const s = session(payload.id);
       if (!s) return;
       if (payload.action === "pause") void deps.pauseSession(s, false);
+      else if (payload.action === "close") void deps.closeSession(s);
       else if (payload.action === "start" && !runtimes.get(s.id)?.running) void deps.start(s, false);
+    });
+    await on("remote-rename", payload => {
+      if (!renameSession(getState(), payload.id, payload.title)) return;
+      deps.save();
+      deps.renderSidebar();
+      deps.renderPaneHeads();
+      publish();
     });
     // Mobil zavrel terminál (napr. prepol na chat): desktop si veľkosť vezme hneď.
     await on("remote-size-released", payload => {

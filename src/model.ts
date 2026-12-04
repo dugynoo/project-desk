@@ -505,6 +505,8 @@ export interface RemoteSnapshot {
    * `chat`: konverzácia sa dá čítať ako chat (zdroj pozná len server, pozri `remoteChatSources`).
    */
   sessions: { id: string; projectId: string; title: string; provider: Provider; status: Status; running: boolean; canPause: boolean; chat: boolean }[];
+  /** Nedávno zatvorené sessions (história), ktoré mobil vie obnoviť. */
+  closed: { id: string; projectId: string; title: string; provider: Provider }[];
 }
 
 export type ChatProvider = "claude" | "codex";
@@ -534,7 +536,19 @@ export function remoteSnapshot(
     .sort((a, b) => order.get(a.projectId)! - order.get(b.projectId)!)
     .map((s) => ({ id: s.id, projectId: s.projectId, title: s.title, provider: s.provider, status: statusOf(s.id), running: running(s.id), canPause: canPause(s.id),
       chat: (s.provider === "claude" || s.provider === "codex") && isUuid(s.agentSessionId) }));
-  return { language: state.settings.language, projects: projects.map((p) => ({ id: p.id, name: p.name })), sessions };
+  const closed = state.closedSessions
+    .filter((s) => order.has(s.projectId))
+    .map((s) => ({ id: s.id, projectId: s.projectId, title: s.title, provider: s.provider }));
+  return { language: state.settings.language, projects: projects.map((p) => ({ id: p.id, name: p.name })), sessions, closed };
+}
+
+/** Nový názov session (z mobilu); prázdny názov nič nezmení. true = zmenilo sa. */
+export function renameSession(state: PersistedState, id: string, title: string): boolean {
+  const s = state.sessions.find((x) => x.id === id);
+  const next = title.trim().slice(0, 300);
+  if (!s || !next || next === s.title) return false;
+  s.title = next;
+  return true;
 }
 
 export type Status =

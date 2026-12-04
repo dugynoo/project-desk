@@ -7,6 +7,7 @@ import {
   fileOpenTarget,
   remoteChatSources,
   remoteSnapshot,
+  renameSession,
   codexHooksFit,
   backgroundStatus,
   AGENT_INPUT_MODES_RESET,
@@ -1178,6 +1179,25 @@ test("remoteChatSources maps visible agent sessions to their conversation", () =
     s1: { provider: "claude", agentId: "11111111-1111-4111-8111-111111111111" },
     s3: { provider: "claude", agentId: "11111111-1111-4111-8111-111111111111" },
   });
+});
+
+test("remoteSnapshot lists closed sessions of existing projects, metadata only", () => {
+  const state = remoteFixture();
+  archiveSession(state, "s1");
+  state.closedSessions.push({ ...state.closedSessions[0], id: "gone", projectId: "missing" });
+  const snap = remoteSnapshot(state, () => "idle", () => false, () => false);
+  assert.deepEqual(snap.closed, [{ id: "s1", projectId: "p1", title: "s1", provider: "claude" }]);
+  assert.deepEqual(snap.sessions.map((s) => s.id), ["s3"]);
+});
+
+test("renameSession trims and ignores empty or unchanged titles", () => {
+  const state = remoteFixture();
+  assert.equal(renameSession(state, "s1", "  Oprava  "), true);
+  assert.equal(state.sessions.find((s) => s.id === "s1")!.title, "Oprava");
+  assert.equal(renameSession(state, "s1", "   "), false);
+  assert.equal(renameSession(state, "s1", "Oprava"), false);
+  assert.equal(renameSession(state, "missing", "x"), false);
+  assert.equal(state.sessions.find((s) => s.id === "s1")!.title, "Oprava");
 });
 
 test("remoteSnapshot keeps pinned projects first", () => {

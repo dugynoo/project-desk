@@ -357,15 +357,21 @@ function renderList() {
       add.type = "button";
       add.title = t("remote.newSession");
       add.setAttribute("aria-label", `${t("remote.newSession")}: ${p.name}`);
-      add.onclick = () => showSheet(`${t("remote.newSession")} · ${p.name}`, (["claude", "codex"] as const).map((provider) => ({
-        icon: "+",
-        label: provider === "claude" ? "Claude" : "Codex",
-        run: () => {
-          const id = crypto.randomUUID();
-          pendingOpen = id;
-          send({ type: "create", id, project: p.id, provider });
-        },
-      })));
+      add.onclick = () => {
+        const closed = (snapshot?.closed ?? []).filter((c) => c.projectId === p.id);
+        showSheet(`${t("remote.newSession")} · ${p.name}`, [
+          ...(["claude", "codex"] as const).map((provider) => ({
+            icon: "+",
+            label: provider === "claude" ? "Claude" : "Codex",
+            run: () => {
+              const id = crypto.randomUUID();
+              pendingOpen = id;
+              send({ type: "create", id, project: p.id, provider });
+            },
+          })),
+          { icon: "🕘", label: t("session.history", { n: closed.length }), run: () => showHistory(p.id, p.name) },
+        ]);
+      };
       head.append(toggle, add);
       root.append(head);
       if (isCollapsed) continue;
@@ -407,17 +413,52 @@ function sessionActions(s: RemoteSession): { icon: string; label: string; run: (
   return [];
 }
 
+/** Celá ponuka session: pauza/spustenie, premenovanie a zatvorenie (session ide do histórie). */
+function menuActions(s: RemoteSession): { icon: string; label: string; run: () => void }[] {
+  return [
+    ...sessionActions(s),
+    {
+      icon: "✎",
+      label: t("session.rename"),
+      run: () => {
+        const title = prompt(t("session.rename"), s.title)?.trim();
+        if (title && title !== s.title) send({ type: "rename", id: s.id, title });
+      },
+    },
+    {
+      icon: "✕",
+      label: t("common.close"),
+      run: () => {
+        if (s.running && !confirm(t("close.body", { title: s.title }))) return;
+        send({ type: "close", id: s.id });
+      },
+    },
+  ];
+}
+
+/** Nedávno zatvorené sessions projektu; ťuknutie ju vráti do zoznamu, spustí a otvorí. */
+function showHistory(projectId: string, projectName: string) {
+  const closed = (snapshot?.closed ?? []).filter((c) => c.projectId === projectId);
+  if (!closed.length) return showToast(t("remote.historyEmpty"));
+  showSheet(`${t("session.history", { n: closed.length })} · ${projectName}`, closed.map((c) => ({
+    icon: "↺",
+    label: c.title,
+    run: () => {
+      pendingOpen = c.id;
+      send({ type: "restore", id: c.id });
+    },
+  })));
+}
+
 function closeSheet() {
   document.querySelector(".sheet-backdrop")?.remove();
 }
 
-/** Ponuka po podržaní riadku (alebo pravom kliknutí). */
+/** Ponuka po podržaní riadku (alebo pravom kliknutí), aj z ⋯ v hlavičke. */
 function openSheet(id: string) {
   const s = snapshot?.sessions.find((x) => x.id === id);
-  const actions = s ? sessionActions(s) : [];
   closeSheet();
-  if (!s || !actions.length) return;
-  showSheet(s.title, actions);
+  if (s) showSheet(s.title, menuActions(s));
 }
 
 function showSheet(title: string, actions: { icon: string; label: string; run: () => void }[]) {
@@ -489,7 +530,8 @@ function updateHeader(s: RemoteSession) {
   const asking = refreshQuestions(s);
   const notice = paneEl.querySelector<HTMLElement>(".notice");
   if (notice) notice.hidden = asking || !(mode === "chat" && statusOf(s) === "needs-you");
-  paneEl.querySelector(".head-actions")?.replaceChildren(...sessionActions(s).map((a) => {
+  const more = { icon: "⋯", label: t("remote.more"), run: () => openSheet(s.id) };
+  paneEl.querySelector(".head-actions")?.replaceChildren(...[...sessionActions(s), more].map((a) => {
     const b = h("button", "head-action", a.icon);
     b.type = "button";
     b.title = a.label;
@@ -572,20 +614,42 @@ function openSession(id: string) {
   file.type = "file";
   file.accept = "image/*";
   file.hidden = true;
-  file.onchange = () => {
-    const picked = file.files?.[0];
-    file.value = "";
-    if (!picked) return;
+  const attachImage = (picked: Blob) => {
     showToast(t("remote.imageSending"));
     jpegBase64(picked)
       .then((data) => send({ type: "image", id, data }))
       .catch(() => showToast(errorText("remote.imageInvalid")));
+  };
+  file.onchange = () => {
+    const picked = file.files?.[0];
+    file.value = "";
+    if (picked) attachImage(picked);
   };
   const attach = h("button", "attach", "+");
   attach.type = "button";
   attach.title = t("remote.attachImage");
   attach.setAttribute("aria-label", t("remote.attachImage"));
   attach.onclick = () => file.click();
+  // Vložený obrázok (Ctrl+V / Vložiť) ide rovnako ako cez +; text zo schránky sa vloží normálne.
+  input.addEventListener("paste", (e) => {
+    const image = [...(e.clipboardData?.files ?? [])].find((f) => f.type.startsWith("image/"));
+    if (!image) return;
+    if (!e.clipboardData?.getData("text/plain")) e.preventDefault();
+    attachImage(image);
+  });
+  // Na PC aj pretiahnutím obrázka do okna session.
+  view.addEventListener("dragover", (e) => {
+    if (e.dataTransfer?.types.includes("Files")) e.preventDefault();
+  });
+  view.addEventListener("drop", (e) => {
+    const files = [...(e.dataTransfer?.files ?? [])];
+    if (!files.length) return;
+    // Iný súbor nesmie prehliadač otvoriť namiesto stránky.
+    e.preventDefault();
+    const image = files.find((f) => f.type.startsWith("image/"));
+    if (image) attachImage(image);
+    else showToast(errorText("remote.imageInvalid"));
+  });
   form.append(file, attach, input, sendBtn);
   form.onsubmit = (e) => {
     e.preventDefault();

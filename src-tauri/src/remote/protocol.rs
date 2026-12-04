@@ -16,6 +16,11 @@ pub enum ClientMsg {
     Pause { id: String },
     /// Ako ↻ Spustiť znova na desktope.
     Start { id: String },
+    /// Ako Zavrieť na desktope (session ide do histórie); potvrdenie rieši mobil.
+    Close { id: String },
+    /// Zatvorená session z histórie späť do zoznamu a spustiť.
+    Restore { id: String },
+    Rename { id: String, title: String },
     /// Chat zo session súboru (`chat.rs`); veľkosť PTY nemení.
     ChatOpen { id: String },
     ChatClose { id: String },
@@ -99,6 +104,12 @@ mod tests {
         assert_eq!(m, ClientMsg::Pause { id: "s1".into() });
         let m: ClientMsg = serde_json::from_str(r#"{"type":"start","id":"s1"}"#).unwrap();
         assert_eq!(m, ClientMsg::Start { id: "s1".into() });
+        let m: ClientMsg = serde_json::from_str(r#"{"type":"close","id":"s1"}"#).unwrap();
+        assert_eq!(m, ClientMsg::Close { id: "s1".into() });
+        let m: ClientMsg = serde_json::from_str(r#"{"type":"restore","id":"s1"}"#).unwrap();
+        assert_eq!(m, ClientMsg::Restore { id: "s1".into() });
+        let m: ClientMsg = serde_json::from_str(r#"{"type":"rename","id":"s1","title":"Nový"}"#).unwrap();
+        assert_eq!(m, ClientMsg::Rename { id: "s1".into(), title: "Nový".into() });
     }
 
     #[test]
