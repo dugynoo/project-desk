@@ -1,1 +1,1 @@
-﻿- Folder paths printed in a terminal are now links: Ctrl+click opens the folder in Explorer, Finder or your file manager, and right-click offers to copy the path. Paths with spaces work too.
+﻿- Folder paths printed in a terminal are now links: Ctrl+click opens the folder in Explorer, Finder or your file manager, and right-click offers to copy the path. Paths with spaces work too. A link that leads to an app is only shown in its folder, never launched.
