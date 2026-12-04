@@ -62,6 +62,14 @@ glib = "0.18"
 windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse"] }
 winreg = "0.56"
 
+# Debug builds keep line numbers for our panics but no full debug info, and none for
+# dependencies: that info made up most of the multi-GB target/debug directory.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
 [profile.release]
 codegen-units = 1
 lto = true

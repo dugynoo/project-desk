@@ -2,7 +2,7 @@
 import { spawn, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { once } from 'node:events';
-import { mkdtemp, mkdir, writeFile, readFile, copyFile, unlink } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, readFile, copyFile, unlink, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -147,4 +147,8 @@ try {
   // Only this runner's process; never search for or terminate other Project Desk instances.
   if (app && app.exitCode === null && app.signalCode === null) { app.kill(); await exit; }
   await browser?.close().catch(() => {});
+  // Failures already copied state.json into test-results; drop this run's isolated app data.
+  for (const dir of [stateDir, join(process.env.LOCALAPPDATA, identifier)]) {
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 500 }).catch(() => {});
+  }
 }
