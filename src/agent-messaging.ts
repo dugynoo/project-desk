@@ -528,17 +528,16 @@ export function createAgentMessaging(deps: Dependencies) {
       const d = deliveries.get(sessionId);
       const at = now();
       if (d && d.task === undefined && at - d.at <= DELIVERY_GRACE_MS) {
-        // The rules notice started it: the agent reads its rules, it does no task.
-        agentDriven.delete(sessionId);
+        // The rules notice started it: the agent reads its rules. An exchange it is in stays as it was.
         setupTurns.add(sessionId);
       } else {
         setupTurns.delete(sessionId);
         if (!agentDrivenAfterTurnStart(was, d, at)) agentDriven.delete(sessionId);
         else if (d?.task !== undefined && !d.continues) agentDriven.set(sessionId, d.task);
+        deferred.delete(sessionId);
       }
       deliveries.delete(sessionId);
       draft.delete(sessionId);
-      deferred.delete(sessionId);
     },
     /**
      * A finish that should not notify the user: the agent did a task another agent gave it or
@@ -547,9 +546,10 @@ export function createAgentMessaging(deps: Dependencies) {
      */
     quietFinish(sessionId: string, next: Status): boolean {
       if (next !== "done" || !isAgent(sessionById(sessionId))) return false;
-      if (agentDriven.has(sessionId) || setupTurns.has(sessionId)) return true;
+      if (agentDriven.has(sessionId)) return true;
       const at = now();
-      if (!awaiting(sessionId, at) && !answerAhead(sessionId, at)) return false;
+      // A rules turn is quiet; one that comes while the agent waits for an answer keeps its finish held.
+      if (!awaiting(sessionId, at) && !answerAhead(sessionId, at)) return setupTurns.has(sessionId);
       deferred.add(sessionId);
       schedule();
       return true;

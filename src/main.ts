@@ -162,6 +162,8 @@ const submit = createSubmitter({
 
 const remote = createRemoteBridge({
   getState: () => state, runtimes, statusOf, toast, save, submit,
+  // The broker only, not onTyped: main's lastTyped is for keys typed into the terminal, which stop the submitter's extra Enters.
+  userInput: id => agentMessaging.userInput(id),
   canPause: s => canPause(s), pauseSession: (s, confirm) => pauseSession(s, confirm), start: (s, focus) => start(s, focus),
   closeSession: s => closeSession(s, false), renderPaneHeads: () => renderPaneHeads(),
   markSessionRead: id => markSessionRead(id), renderSidebar: () => renderSidebar(),
@@ -818,7 +820,7 @@ const { quickSwitch, showImport, showInfo } = createSessionDialogs({
   forgetAgent: id => agentMonitor.forget(id), pollAgents: () => void pollAgents(),
 });
 
-const { openTemplates } = createTemplates({ getState: () => state, runtimes, modal, save, toast, submit });
+const { openTemplates } = createTemplates({ getState: () => state, runtimes, modal, save, toast, submit, userInput: id => agentMessaging.userInput(id) });
 const agentMessaging = createAgentMessaging({
   getState: () => state, runtimes, statusOf, modal, select, save, renderSidebar, toast, announceFinished, submit,
   write: (id, data) => call("pty_write", { id, data }),

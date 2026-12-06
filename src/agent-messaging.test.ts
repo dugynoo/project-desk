@@ -532,6 +532,78 @@ test("the turn the rules notice starts is the agent's own setup", async () => {
   assert.equal(m.quietFinish("a", "done"), false, "a turn the user started is the user's");
 });
 
+test("a prompt the user sends into a rules turn makes its finish the user's", async () => {
+  const { m, state, status, submits, advance } = harness();
+  setRules(state, IMPLEMENTER, 4000);
+  m.sessionStarted("a");
+  m.statusChanged();
+  assert.equal(submits.length, 1);
+  await tick();
+  advance(1000);
+  status.a = "working";
+  m.turnStarted("a");
+  // A template or a phone prompt the agent takes into the running turn: no new turn start.
+  m.userInput("a");
+  status.a = "done";
+  assert.equal(m.quietFinish("a", "done"), false, "the user hears that their task is done");
+});
+
+test("a rules turn in the middle of an exchange leaves it as it was", async () => {
+  const { m, state, status, submits, announced, advance } = harness();
+  // b (Codex) does a's task and asks a question back; long enough rules that Codex cuts too.
+  setRules(state, REVIEWER, 4500);
+  assert.equal((await m.request(send("a", "b"))).ok, true);
+  const request = m.log("p")[0];
+  advance(1000);
+  status.b = "working";
+  m.turnStarted("b");
+  const question = await m.request(req("b", "send_message", { reply_to: request.id, text: "Ktorý súbor?", expects_reply: true }));
+  assert.match(question.text, /Delivered/, question.text);
+  status.b = "done";
+  assert.equal(m.quietFinish("b", "done"), true);
+  // The user saves b's profile: b reads its rules before a answers.
+  m.rulesChanged(REVIEWER);
+  assert.equal(submits[submits.length - 1].text, rulesNotice("Reviewer"));
+  await tick();
+  advance(1000);
+  status.b = "working";
+  m.turnStarted("b");
+  status.b = "done";
+  assert.equal(m.quietFinish("b", "done"), true);
+  advance(6000);
+  const answer = await m.request(req("a", "send_message", { reply_to: m.log("p")[1].id, text: "foo.ts", expects_reply: false }));
+  assert.match(answer.text, /Delivered/, answer.text);
+  advance(1000);
+  status.b = "working";
+  m.turnStarted("b");
+  status.b = "done";
+  assert.equal(m.quietFinish("b", "done"), true, "the answer continues a's task, not the user's");
+  assert.deepEqual(announced, []);
+});
+
+test("a rules turn while the agent waits for an answer keeps its finish held", async () => {
+  const { m, state, status, submits, announced, advance } = harness();
+  setRules(state, IMPLEMENTER, 4000);
+  assert.equal((await m.request(send("a", "b"))).ok, true);
+  advance(1000);
+  status.b = "working";
+  m.turnStarted("b");
+  assert.equal(m.quietFinish("a", "done"), true, "a waits for b's answer");
+  m.rulesChanged(IMPLEMENTER);
+  assert.equal(submits[submits.length - 1].text, rulesNotice("Implementer"));
+  await tick();
+  advance(1000);
+  status.a = "working";
+  m.turnStarted("a");
+  status.a = "done";
+  assert.equal(m.quietFinish("a", "done"), true, "still held while b works");
+  // b ends without answering: a's held finish is announced.
+  delete status.b;
+  m.statusChanged();
+  advance(2000);
+  assert.deepEqual(announced, ["a"]);
+});
+
 test("read_messages gives the agent its rules, so a waiting rules notice is dropped", async () => {
   const { m, state, status, submits, advance } = harness();
   setRules(state, IMPLEMENTER, 4000);
