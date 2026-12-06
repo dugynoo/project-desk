@@ -51,6 +51,12 @@ interface SidebarDependencies {
   showChanges(project: Project, session?: Session): void;
   hasTurn(session: Session): boolean;
   newWorktree(project: Project): void;
+  /** SPIKE: agent messaging. */
+  messaging: {
+    toggle(project: Project): void; show(project: Project): void; count(projectId: string): number; unseen(sessionId: string): number;
+    activity(sessionId: string): { kind: "waits" | "task" | "answer"; text: string; hint: string } | undefined;
+    busy(projectId: string): boolean; stop(project: Project): void; editRole(session: Session): void;
+  };
 }
 
 /** Owns sidebar DOM and transient interaction state; application state stays with the caller. */
@@ -360,6 +366,8 @@ export function createSidebar(deps: SidebarDependencies) {
         { label: t("project.rename"), run: () => startProjectRename(p) },
         { label: t("views.save"), run: () => deps.saveView(p) },
         { label: t(p.pinned ? "project.unpin" : "project.pin"), run: () => { p.pinned = !p.pinned; save(); renderSidebar(); } },
+        { label: t(p.agentMessaging ? "messaging.disable" : "messaging.enable"), run: () => deps.messaging.toggle(p) },
+        ...(p.agentMessaging || deps.messaging.count(p.id) ? [{ label: t("messaging.show"), run: () => deps.messaging.show(p) }] : []),
         { label: t("project.remove"), danger: true, separator: true, run: () => void removeProject(p) },
       ], `project-menu-${p.id}`));
       const name = el("span", "name", p.name);
@@ -443,7 +451,24 @@ export function createSidebar(deps: SidebarDependencies) {
             mark.title = t("session.interruptedHint");
             sub.append(mark);
           }
+          const incoming = deps.messaging.unseen(s.id);
+          if (incoming) {
+            const mark = el("span", "messaging-badge", ` · ✉ ${incoming}`);
+            mark.title = t("messaging.unread", { n: incoming });
+            sub.append(mark);
+          }
           body.append(sub);
+          if (s.role) {
+            const role = el("div", "sub messaging-role", s.role);
+            role.title = s.role;
+            body.append(role);
+          }
+          const exchange = deps.messaging.activity(s.id);
+          if (exchange) {
+            const line = el("div", `sub messaging-activity ${exchange.kind}`, exchange.text);
+            line.title = exchange.hint;
+            body.append(line);
+          }
           const actions = el("span", "row-actions");
           if (!runtimes.get(s.id)?.running) {
             const restart = iconButton("↻", t("session.restart"), () => void start(s));
@@ -451,6 +476,7 @@ export function createSidebar(deps: SidebarDependencies) {
           }
           const sessionActions = () => [
             { label: t("session.rename"), run: () => startRename(s) },
+            ...(s.provider !== "shell" && (p.agentMessaging || s.role) ? [{ label: t("messaging.role"), run: () => deps.messaging.editRole(s) }] : []),
             { label: t("session.info"), run: () => showInfo(s) },
             ...(deps.hasTurn(s) ? [{ label: t("session.turnChanges"), run: () => deps.showChanges(p, s) }] : []),
             { label: t(isUnread ? "session.markRead" : "session.markUnread"), run: () => isUnread ? markRead(s.id) : markUnread(s.id) },
@@ -479,6 +505,19 @@ export function createSidebar(deps: SidebarDependencies) {
           toggle.setAttribute("aria-expanded", String(open));
           toggle.onclick = () => { if (open) showHidden.delete(p.id); else showHidden.add(p.id); renderSidebar(); };
           box.append(toggle);
+        }
+        if (!attentionOnly && p.agentMessaging) {
+          const feed = el("button", "hidden-toggle", t("messaging.row", { n: deps.messaging.count(p.id) }));
+          feed.dataset.focusId = `messaging-${p.id}`;
+          feed.onclick = () => deps.messaging.show(p);
+          box.append(feed);
+          if (deps.messaging.busy(p.id)) {
+            const stop = el("button", "hidden-toggle messaging-stop", t("messaging.stop"));
+            stop.title = t("messaging.stopHint");
+            stop.dataset.focusId = `messaging-stop-${p.id}`;
+            stop.onclick = () => deps.messaging.stop(p);
+            box.append(stop);
+          }
         }
         if (!attentionOnly) for (const view of getState().savedLayouts.filter(l => l.projectId === p.id)) {
           const item = el("div", "project-view");

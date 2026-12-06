@@ -30,6 +30,9 @@ export interface AvailableRelease { version: string; body: string; url: string }
 /** `root`: repository root; file paths are relative to it. `base`/`current`: snapshot trees for `git_diff`. */
 export interface GitChanges { root: string; base: string; current: string; files: { status: string; path: string }[]; truncated: boolean }
 export interface ChatSource { provider: ChatProvider; agentId: string }
+/** SPIKE: an agent's messaging tool call (`from` is the calling Desk session) and the answer. */
+export interface AgentToolRequest { requestId: string; from: string; tool: "list_sessions" | "send_message" | "read_messages"; args: unknown }
+export interface AgentToolResult { ok: boolean; text: string }
 
 type None = Record<string, never>;
 
@@ -48,6 +51,7 @@ export interface Commands {
   pty_output_ack: { args: { outputId: string; through: number }; result: void };
   pty_output_cancel: { args: { outputId: string }; result: void };
   pty_write: { args: { id: string; data: string }; result: void };
+  agent_tool_reply: { args: { requestId: string; result: AgentToolResult }; result: void };
   pty_resize: { args: { id: string; cols: number; rows: number }; result: void };
   pty_kill: { args: { id: string }; result: void };
   open_in_editor: { args: { editor: EditorChoice; path: string; line: number | null }; result: void };
@@ -96,6 +100,7 @@ export type Call = typeof call;
 export interface Events {
   "pty-exit": { id: string; code: number | null; systemShutdown?: boolean };
   "agent-event": AgentEvent;
+  "agent-tool": AgentToolRequest;
   "terminal-file-drag": FileDrag;
   "prepare-shutdown": string;
   "shutdown-cancelled": null;

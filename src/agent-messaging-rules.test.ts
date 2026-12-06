@@ -1,0 +1,126 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import {
+  agentDrivenAfterTurnStart, answerStatus, awaitingReply, checkReply, continuesOwnTask, endsChain, formatInbox, holdReason, MAX_REPLIES,
+  newMessageId, parseSendArgs, resolveTarget, type AgentMessage,
+} from "./agent-messaging-rules.ts";
+import type { Session } from "./model.ts";
+
+const session = (id: string, title: string, provider: Session["provider"] = "claude") =>
+  ({ id, title, provider, projectId: "p" }) as Session;
+const msg = (over: Partial<AgentMessage>): AgentMessage =>
+  ({ id: "m1", projectId: "p", fromId: "a", toId: "b", text: "x", at: 0, expectsReply: true, ...over });
+
+test("send arguments need text and a target or reply_to", () => {
+  assert.equal(parseSendArgs({ to: "b" }), "Empty message.");
+  assert.match(parseSendArgs({ text: "hi" }) as string, /Missing `to`/);
+  assert.deepEqual(parseSendArgs({ text: " hi ", reply_to: "m1" }), { to: "", text: "hi", replyTo: "m1" });
+  assert.deepEqual(parseSendArgs({ to: "b", text: "hi", expects_reply: false }), { to: "b", text: "hi", expectsReply: false });
+  assert.match(parseSendArgs({ to: "b", text: "x".repeat(8001) }) as string, /longer than/);
+});
+
+test("targets resolve by id, id prefix or unique name", () => {
+  const peers = [session("aaaa1111", "Implementer"), session("bbbb2222", "Reviewer", "codex")];
+  assert.equal((resolveTarget(peers, "bbbb") as Session).title, "Reviewer");
+  assert.equal((resolveTarget(peers, "reviewer") as Session).id, "bbbb2222");
+  assert.match(resolveTarget(peers, "nobody") as string, /No session/);
+});
+
+test("answers go only to requests sent to you, at most twice", () => {
+  const log = [msg({ id: "req" }), msg({ id: "info", expectsReply: false }), msg({ id: "other", toId: "c" })];
+  assert.equal((checkReply(log, "b", "req") as AgentMessage).id, "req");
+  assert.match(checkReply(log, "b", "nope") as string, /No message/);
+  assert.match(checkReply(log, "b", "other") as string, /not sent to you/);
+  assert.match(checkReply(log, "b", "info") as string, /wants no answer/);
+  for (let i = 0; i < MAX_REPLIES; i++) log.push(msg({ id: `r${i}`, fromId: "b", toId: "a", replyTo: "req" }));
+  assert.match(checkReply(log, "b", "req") as string, /already answered/);
+});
+
+test("a final answer closes the request", () => {
+  const log = [msg({ id: "req" }), msg({ id: "fin", fromId: "b", toId: "a", replyTo: "req", expectsReply: false })];
+  assert.match(checkReply(log, "b", "req") as string, /final answer/);
+});
+
+test("only a final answer ends a chain", () => {
+  assert.equal(endsChain({ replyTo: "m1", expectsReply: false }), true);
+  assert.equal(endsChain({ replyTo: "m1", expectsReply: true }), false);
+  assert.equal(endsChain({ replyTo: undefined, expectsReply: false }), false);
+});
+
+test("the inbox tells how to answer each kind of message", () => {
+  const sender = (id: string) => (id === "a" ? session("a", "Implementer") : undefined);
+  const out = formatInbox([
+    msg({ id: "req1" }),
+    msg({ id: "inf1", expectsReply: false }),
+    msg({ id: "ans1", replyTo: "q0", expectsReply: false }),
+  ], sender);
+  assert.match(out, /Message req1 from "Implementer" \(claude, session a\)/);
+  assert.match(out, /reply_to "req1", expects_reply false\. Answer in three lines: Status: done \| partial \| blocked/);
+  assert.match(out, /Information only/);
+  assert.match(out, /It answers your message q0[\s\S]*Send no acknowledgement/);
+  assert.match(out, /Never hand a task back/);
+});
+
+test("message ids are short and unique in the log", () => {
+  const id = newMessageId([]);
+  assert.match(id, /^[0-9a-f]{8}$/);
+});
+
+test("a notice waits while the target works, waits for approval or the user is typing in it", () => {
+  const quiet = { typedAgoMs: Infinity, draft: false, deliveredAgoMs: Infinity };
+  assert.equal(holdReason("idle", quiet), undefined);
+  assert.equal(holdReason("done", quiet), undefined);
+  assert.equal(holdReason("background-task", quiet), undefined);
+  assert.equal(holdReason("working", quiet), "busy");
+  assert.equal(holdReason("needs-you", quiet), "approval");
+  assert.equal(holdReason("starting", quiet), "starting");
+  assert.equal(holdReason("idle", { ...quiet, deliveredAgoMs: 1000 }), "busy");
+  assert.equal(holdReason("idle", { ...quiet, typedAgoMs: 1000 }), "typing");
+  assert.equal(holdReason("idle", { ...quiet, draft: true }), "typing");
+});
+
+test("a sender waits for a final answer only while the target may still give it", () => {
+  const req = msg({ id: "req", fromId: "a", toId: "b", at: 1000 });
+  const yes = () => true;
+  assert.equal(awaitingReply([req], "a", 2000, yes), true);
+  assert.equal(awaitingReply([req], "a", 2000, () => false), false, "target finished without answering");
+  assert.equal(awaitingReply([req], "b", 2000, yes), false);
+  const question = msg({ id: "q", fromId: "b", toId: "a", replyTo: "req", expectsReply: true });
+  assert.equal(awaitingReply([req, question], "a", 2000, yes), true, "a question back is not the answer");
+  const final = msg({ id: "f", fromId: "b", toId: "a", replyTo: "req", expectsReply: false });
+  assert.equal(awaitingReply([req, question, final], "a", 2000, yes), false);
+  assert.equal(awaitingReply([msg({ id: "info", expectsReply: false })], "a", 2000, yes), false);
+  assert.equal(awaitingReply([req], "a", 1000 + 31 * 60_000, yes), false, "old requests expire");
+});
+
+test("a turn started by an answer continues the task, one started by a new request belongs to the agent", () => {
+  const req = msg({ id: "req", fromId: "a", toId: "b" });
+  const answer = msg({ id: "f", fromId: "b", toId: "a", replyTo: "req", expectsReply: false });
+  assert.equal(continuesOwnTask([req, answer], [answer]), true);
+  assert.equal(continuesOwnTask([req], [req]), false);
+  assert.equal(agentDrivenAfterTurnStart(false, { at: 0, continues: false }, 1000), true);
+  assert.equal(agentDrivenAfterTurnStart(false, { at: 0, continues: true }, 1000), false);
+  assert.equal(agentDrivenAfterTurnStart(true, { at: 0, continues: true }, 1000), true);
+  assert.equal(agentDrivenAfterTurnStart(true, undefined, 1000), false, "a turn without a notice is the user's");
+  assert.equal(agentDrivenAfterTurnStart(false, { at: 0, continues: false }, 60_000), false);
+});
+
+test("the status of an answer comes from its Status line", () => {
+  assert.equal(answerStatus("Status: done\nResult: kiwi\nEvidence: none"), "done");
+  assert.equal(answerStatus("Result first\n  status: Blocked because"), "blocked");
+  assert.equal(answerStatus("Status: doneish"), undefined);
+  assert.equal(answerStatus("kiwi"), undefined);
+});
+
+test("a cancelled request is not awaited", () => {
+  assert.equal(awaitingReply([msg({ id: "req", cancelled: true })], "a", 1, () => true), false);
+});
+
+test("the inbox shows the sender's role and the reader's own role", () => {
+  const sender = () => ({ ...session("a", "Implementer"), role: "writes code" });
+  const out = formatInbox([msg({ id: "req1" })], sender, "reviews only, never edits");
+  assert.match(out, /from "Implementer" \(claude, session a, role: writes code\)/);
+  assert.match(out, /Your role in this project, set by the user: reviews only, never edits\. Work/);
+  assert.match(formatInbox([msg({ id: "req1" })], sender, "Reviewer."), /set by the user: Reviewer\. Work/);
+  assert.doesNotMatch(formatInbox([msg({ id: "req1" })], () => session("a", "Implementer")), /role/i);
+});

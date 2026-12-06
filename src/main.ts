@@ -15,6 +15,7 @@ import type { RemoteStatus } from "./remote/protocol.ts";
 import { createFileDropHandler } from "./file-drop.ts";
 import { createTemplates } from "./templates.ts";
 import { createSubmitter } from "./submit.ts";
+import { createAgentMessaging } from "./agent-messaging.ts";
 import { createFileLinks } from "./file-links.ts";
 import { createRemoteBridge } from "./remote-bridge.ts";
 import { createSessionDialogs } from "./session-dialogs.ts";
@@ -180,8 +181,10 @@ function setStatus(id: string, next: Status, silent = false) {
       if (statusOf(id) === "agent-exited" && runtimes.get(id) === rt && rt?.running) rt.term.write(AGENT_INPUT_MODES_RESET);
     }, AGENT_EXIT_SETTLE_MS);
   }
-  if (isTurnStart(prev, next)) snapshotTurn(id);
-  const kind = attentionEventKind(prev, next, silent);
+  if (isTurnStart(prev, next)) { snapshotTurn(id); agentMessaging.turnStarted(id); }
+  // Finishes of work agents gave each other: the user hears once, when the chain is done.
+  const quiet = !silent && agentMessaging.quietFinish(id, next);
+  const kind = attentionEventKind(prev, next, silent || quiet);
   const s = session(id);
   if (next === "working" && s?.interrupted) {
     s.interrupted = false;
@@ -196,18 +199,36 @@ function setStatus(id: string, next: Status, silent = false) {
     recordAttention(state, s, kind, crypto.randomUUID(), Date.now(), isWatched(id));
     save();
   }
-  if (!silent && ATTENTION.has(next) && !isWatched(id)) {
+  if (!silent && !quiet && ATTENTION.has(next) && !isWatched(id)) {
     unread.add(id);
     notify(id, next);
     // Mobil zabzučí, len keď pri počítači nesedíš (okno nemá fokus).
-    if (!windowFocused && s) {
-      const p = project(s.projectId);
-      void remote.pushToPhones({ title: `${statusLabel(next)} · ${s.title}`, body: `${p?.name ?? ""} · ${PROVIDER_LABEL[s.provider]}`, id }, next === "needs-you");
-    }
+    if (!windowFocused && s) pushAttention(s, next);
     // macOS: ikona v Docku raz poskočí, keď okno nemá fokus.
     if (next === "needs-you" && !windowFocused && info.platform === "macos") {
       void getCurrentWindow().requestUserAttention(UserAttentionType.Informational).catch(() => {});
     }
+  }
+  renderStatusSoon();
+  agentMessaging.statusChanged();
+}
+
+function pushAttention(s: Session, status: Status) {
+  const p = project(s.projectId);
+  void remote.pushToPhones({ title: `${statusLabel(status)} · ${s.title}`, body: `${p?.name ?? ""} · ${PROVIDER_LABEL[s.provider]}`, id: s.id }, status === "needs-you");
+}
+
+/** SPIKE: a finish agent messaging held back until the agents this session waited for were done. */
+function announceFinished(id: string) {
+  const s = session(id);
+  if (!s) return;
+  const watched = isWatched(id);
+  recordAttention(state, s, "done", crypto.randomUUID(), Date.now(), watched);
+  save();
+  if (!watched) {
+    unread.add(id);
+    void notify(id, "done");
+    if (!windowFocused) pushAttention(s, "done");
   }
   renderStatusSoon();
 }
@@ -229,7 +250,7 @@ const { setupLinks, openEditor, openTextEditor, openFile, openFolder, openFolder
 const createRuntime = createTerminalFactory({
   toast,
   getState: () => state, isMac: () => info.platform === "macos", runtimes, setupLinks, isAppShortcut, handleGlobalKey,
-  isWatched, unread, renderSidebar, notify, select, onTyped: id => { lastTyped.set(id, Date.now()); agentUpdates.input(id); },
+  isWatched, unread, renderSidebar, notify, select, onTyped: id => { lastTyped.set(id, Date.now()); agentUpdates.input(id); agentMessaging.userInput(id); },
 });
 const terminalLifecycle = createTerminalLifecycle({
   getState: () => state, getInfo: () => info, runtimes, statuses, unread, agentMonitor,
@@ -411,6 +432,7 @@ function select(id: string, focus = true) {
   if (selectedProject) refreshBranches(true, [selectedProject.path]);
   s.lastUsedAt = Date.now();
   markSessionRead(id);
+  agentMessaging.seen(id);
   save();
 
   if (!runtimes.has(id) || (!runtimes.get(id)?.running && !s.stopped)) {
@@ -728,6 +750,12 @@ const sidebar = createSidebar({
   refreshNotifications: () => notificationCenter.refresh(),
   showChanges: showProjectChanges, newWorktree,
   hasTurn: s => state.settings.turnChanges && turnBases.has(s.id),
+  messaging: {
+    toggle: p => agentMessaging.toggle(p), show: p => agentMessaging.show(p),
+    count: id => agentMessaging.count(id), unseen: id => agentMessaging.unseen(id),
+    activity: id => agentMessaging.activity(id), busy: id => agentMessaging.busy(id), stop: p => agentMessaging.stop(p),
+    editRole: s => agentMessaging.editRole(s),
+  },
 });
 function renderSidebar() { sidebar.render(); updateDockBadge(); }
 function refreshBranches(revisit: boolean | number = false, paths?: string[]) { sidebar.refreshBranches(revisit, paths); }
@@ -760,6 +788,7 @@ const { quickSwitch, showImport, showInfo } = createSessionDialogs({
 });
 
 const { openTemplates } = createTemplates({ getState: () => state, runtimes, modal, save, toast, submit });
+const agentMessaging = createAgentMessaging({ getState: () => state, runtimes, statusOf, modal, select, save, renderSidebar, toast, announceFinished });
 
 /** Prepne jazyk bez reštartu: statické texty, zoznam, hlavičky terminálov a vyhľadávania. */
 function applyLanguage() {
@@ -1022,6 +1051,7 @@ async function main() {
 
   await on("pty-exit", e => onExit(e.id, e.code, e.systemShutdown));
   await on("agent-event", onAgentEvent);
+  await on("agent-tool", req => agentMessaging.onRequest(req));
   const fileDrop = createFileDropHandler({
     targets: () => runtimes.values(),
     blocked: () => closingWindow || !$("#overlay").hidden,

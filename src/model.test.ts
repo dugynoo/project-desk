@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   isTurnStart,
+  normalizeRole,
   diffLines,
   appWheelSteps,
   fileOpenTarget,
@@ -1465,4 +1466,17 @@ test("old GPU crashes expire", () => {
 
 test("WebGL retries outlast Chromium's two-minute block after a repeated GPU crash", () => {
   assert.ok(WEBGL_RETRY_DELAYS_MS.reduce((a, b) => a + b, 0) > 3 * 60_000);
+});
+
+test("rola session je jeden riadok používateľa a prežije uloženie", () => {
+  assert.equal(normalizeRole("  Reviewer:\n  robí len review  "), "Reviewer: robí len review");
+  assert.equal(normalizeRole("   "), undefined);
+  assert.equal(normalizeRole(42), undefined);
+  assert.equal(normalizeRole("x".repeat(300))?.length, 200);
+  const parsed = parseState(JSON.stringify({ projects: [{ id: "p", name: "P", path: "/p" }],
+    sessions: [{ id: "s", projectId: "p", provider: "codex", title: "A", role: " tester " },
+      { id: "t", projectId: "p", provider: "claude", title: "B", role: "" }] })).state;
+  assert.equal(parsed.sessions[0].role, "tester");
+  assert.equal("role" in parsed.sessions[1], false);
+  assert.equal(parseState(JSON.stringify(parsed)).state.sessions[0].role, "tester");
 });

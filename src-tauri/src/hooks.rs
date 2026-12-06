@@ -2,9 +2,12 @@
 //! súbor, ktorý aplikácia zapíše pri štarte. Prenášame iba typ udalosti,
 //! nikdy obsah promptov ani odpovedí.
 
+use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::{mpsc, LazyLock, Mutex};
 use std::thread;
+use std::time::Duration;
 
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -20,6 +23,9 @@ pub const CODEX_RELAY_ARG: &str = "--project-desk-codex-hook";
 pub const CODEX_HOOKS_ENV: &str = "PROJECT_DESK_CODEX_HOOKS";
 /// Codex executable from the launch command, probed for its version around the run.
 pub const CODEX_PROGRAM_ENV: &str = "PROJECT_DESK_CODEX";
+/// SPIKE: per-session Claude `--mcp-config` file and Codex `-c` override for agent messaging.
+pub const MCP_CONFIG_ENV: &str = "PROJECT_DESK_MCP_CONFIG";
+pub const CODEX_MCP_ENV: &str = "PROJECT_DESK_CODEX_MCP";
 
 pub const EVENTS: [&str; 9] = ["SessionStart", "UserPromptSubmit", "PostToolUse", "PostToolUseFailure", "PermissionRequest", "Notification", "Stop", "StopFailure", "SessionEnd"];
 const MAX_BODY: u64 = 1024 * 1024;
@@ -42,6 +48,58 @@ pub struct HookServer {
     pub token: String,
     pub settings_path: PathBuf,
     pub executable: PathBuf,
+    /// `{port, token}` for helpers started outside the session environment.
+    pub endpoint_path: PathBuf,
+}
+
+/// SPIKE: an agent's tool call, answered by the frontend through `agent_tool_reply`.
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentToolRequest {
+    pub request_id: String,
+    pub from: String,
+    pub tool: String,
+    pub args: Value,
+}
+
+static PENDING: LazyLock<Mutex<HashMap<String, mpsc::Sender<Value>>>> = LazyLock::new(Default::default);
+
+fn pending() -> std::sync::MutexGuard<'static, HashMap<String, mpsc::Sender<Value>>> {
+    PENDING.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn agent_tool(app: &AppHandle, from: String, body: &str) -> Value {
+    let v: Value = serde_json::from_str(body).unwrap_or_default();
+    let Some(tool) = v["tool"].as_str().filter(|t| matches!(*t, "list_sessions" | "send_message" | "read_messages")) else {
+        return json!({"ok": false, "text": "Unknown tool."});
+    };
+    let request_id = uuid::Uuid::new_v4().to_string();
+    let (tx, rx) = mpsc::channel();
+    pending().insert(request_id.clone(), tx);
+    let request = AgentToolRequest { request_id: request_id.clone(), from, tool: tool.to_owned(), args: v["args"].clone() };
+    let _ = app.emit("agent-tool", request);
+    let out = rx.recv_timeout(Duration::from_secs(10))
+        .unwrap_or_else(|_| json!({"ok": false, "text": "Project Desk did not answer."}));
+    pending().remove(&request_id);
+    out
+}
+
+pub fn agent_tool_reply(request_id: &str, result: Value) {
+    if let Some(tx) = pending().remove(request_id) { let _ = tx.send(result); }
+}
+
+/// SPIKE: Claude `--mcp-config` content starting Desk's own MCP mode for one session.
+pub fn mcp_claude_config(executable: &Path, endpoint: &Path, session: &str) -> Value {
+    json!({"mcpServers": {"desk": {"type": "stdio", "command": executable,
+        "args": [crate::agent_mcp::ARG, endpoint, session]}}})
+}
+
+/// SPIKE: Codex `-c` override adding the same server. TOML literal strings, like the hook
+/// override, survive Windows PowerShell 5.1; paths containing `'` are not supported.
+pub fn mcp_codex_override(executable: &Path, endpoint: &Path, session: &str) -> Option<String> {
+    let (exe, endpoint) = (executable.to_string_lossy(), endpoint.to_string_lossy());
+    if exe.contains('\'') || endpoint.contains('\'') || uuid::Uuid::parse_str(session).is_err() { return None; }
+    Some(format!("mcp_servers.desk={{command='{exe}',args=['{}','{endpoint}','{session}']}}", crate::agent_mcp::ARG))
 }
 
 /// Z tela hooku vytiahne len to, čo potrebujeme na stav relácie.
@@ -163,6 +221,21 @@ pub fn start(app: AppHandle, dir: &Path) -> Result<HookServer, String> {
             let authorized = header(&req, "X-Project-Desk-Token")
                 .is_some_and(|t| crate::remote::protocol::tokens_equal(t, &expected));
             let session = header(&req, "X-Project-Desk-Session").map(str::to_owned);
+            if authorized && req.url() == "/agent" && *req.method() == tiny_http::Method::Post {
+                let Some(from) = session.filter(|s| uuid::Uuid::parse_str(s).is_ok()) else {
+                    let _ = req.respond(tiny_http::Response::empty(400));
+                    continue;
+                };
+                let mut body = String::new();
+                let _ = req.as_reader().take(MAX_BODY).read_to_string(&mut body);
+                let app = app.clone();
+                // Waits for the frontend; never block status hooks behind it.
+                thread::spawn(move || {
+                    let out = agent_tool(&app, from, &body).to_string();
+                    let _ = req.respond(tiny_http::Response::from_string(out));
+                });
+                continue;
+            }
             if !authorized || req.url() != "/hook" || *req.method() != tiny_http::Method::Post {
                 let _ = req.respond(tiny_http::Response::empty(403));
                 continue;
@@ -176,7 +249,7 @@ pub fn start(app: AppHandle, dir: &Path) -> Result<HookServer, String> {
         }
     });
 
-    Ok(HookServer { token, settings_path, port, executable })
+    Ok(HookServer { token, settings_path, port, executable, endpoint_path: endpoint })
 }
 
 #[cfg(test)]

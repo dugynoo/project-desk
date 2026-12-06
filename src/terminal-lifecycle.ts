@@ -120,7 +120,7 @@ export function createTerminalLifecycle<R extends LifecycleRuntime>({ getState, 
     const { platform, hooksEnabled } = getInfo();
     // Without the hook, session-file discovery still finds the Codex conversation.
     const hooks = hooksEnabled && (s.provider !== "codex" || codexHooksFit(platform, p.path));
-    const command = agentCommand(s, getState().settings, platform, hooks);
+    const command = agentCommand(s, getState().settings, platform, hooks, p.agentMessaging === true);
     s.resumeAfterShutdown = false;
     s.exitCode = undefined;
     s.lastStartAt = Date.now();

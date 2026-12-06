@@ -11,6 +11,7 @@ mod fsutil;
 mod git;
 pub mod hooks;
 pub mod hook_relay;
+pub mod agent_mcp;
 mod job;
 mod pty;
 mod remote;
@@ -145,6 +146,23 @@ async fn pty_spawn(
         env.push((hooks::PORT_ENV.to_owned(), h.port.to_string()));
         env.push((hooks::SETTINGS_ENV.to_owned(), h.settings_path.to_string_lossy().into_owned()));
         env.push((hooks::CODEX_HOOKS_ENV.to_owned(), hooks::codex_hooks_override(&h.executable, Path::new(&args.cwd))));
+        // SPIKE: agent messaging tools; the frontend adds the launch flag only when the project opts in.
+        if uuid::Uuid::parse_str(&args.id).is_ok() {
+            match args.provider.as_deref() {
+                Some("claude") => {
+                    let dir = h.settings_path.parent().map(|d| d.join("mcp")).ok_or_else(|| error::internal("missing hook directory"))?;
+                    std::fs::create_dir_all(&dir).map_err(error::internal)?;
+                    let path = dir.join(format!("{}.json", args.id));
+                    let body = hooks::mcp_claude_config(&h.executable, &h.endpoint_path, &args.id).to_string();
+                    fsutil::atomic_write(&path, body.as_bytes(), false).map_err(error::internal)?;
+                    env.push((hooks::MCP_CONFIG_ENV.to_owned(), path.to_string_lossy().into_owned()));
+                }
+                Some("codex") => if let Some(value) = hooks::mcp_codex_override(&h.executable, &h.endpoint_path, &args.id) {
+                    env.push((hooks::CODEX_MCP_ENV.to_owned(), value));
+                },
+                _ => {}
+            }
+        }
     }
     let prepared = if args.background {
         if args.provider.as_deref() != Some("claude") || state.hooks.is_none() { return Err("background.unsupportedCommand".into()); }
@@ -451,6 +469,12 @@ fn leaves_drive(candidate: &str) -> bool {
     false
 }
 
+/// SPIKE: the frontend's answer to an agent's messaging tool call.
+#[tauri::command]
+fn agent_tool_reply(request_id: String, result: serde_json::Value) {
+    hooks::agent_tool_reply(&request_id, result);
+}
+
 #[tauri::command]
 async fn agent_retain(state: State<'_, AppState>, active_ids: Vec<String>) -> Result<(), String> {
     let watcher = state.usage.clone();
@@ -560,6 +584,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            agent_tool_reply,
             git::project_branch,
             git::git_snapshot,
             git::git_changes,

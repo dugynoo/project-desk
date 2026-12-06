@@ -33,6 +33,8 @@ export interface Project {
   pinned?: boolean;
   /** Priečinok je Git worktree vytvorený z appky; pri odstránení projektu ponúkne zmazať aj ten. */
   worktree?: boolean;
+  /** SPIKE: agents in this project get Desk's messaging tools (MCP) at launch. */
+  agentMessaging?: boolean;
 }
 
 /** Text, ktorý sa vloží do terminálu ako prompt. Bez `projectId` platí pre všetky projekty. */
@@ -70,6 +72,8 @@ export interface Session {
   hidden?: boolean;
   /** Používateľ ju ručne označil ako neprečítanú; zruší sa pri otvorení. */
   markedUnread?: boolean;
+  /** SPIKE: what the user wants this agent to do in the project; other agents see it (agent messaging). */
+  role?: string;
   exitCode?: number | null;
   createdAt: number;
   lastUsedAt: number;
@@ -238,7 +242,7 @@ export function parseState(raw: string | null | undefined): { state: PersistedSt
   for (const p of Array.isArray(data.projects) ? data.projects : []) {
     if (isObj(p) && str(p.id) && str(p.name) && str(p.path)) {
       state.projects.push({ id: p.id, name: p.name, path: p.path, collapsed: p.collapsed === true, pinned: p.pinned === true,
-        ...(p.worktree === true ? { worktree: true } : {}) });
+        ...(p.worktree === true ? { worktree: true } : {}), ...(p.agentMessaging === true ? { agentMessaging: true } : {}) });
     } else dropped++;
   }
   const projectIds = new Set(state.projects.map((p) => p.id));
@@ -276,6 +280,7 @@ export function parseState(raw: string | null | undefined): { state: PersistedSt
         interrupted: s.interrupted === true,
         hidden: s.hidden === true,
         markedUnread: s.markedUnread === true || undefined,
+        ...(normalizeRole(s.role) ? { role: normalizeRole(s.role) } : {}),
         exitCode: typeof s.exitCode === "number" && Number.isInteger(s.exitCode) ? s.exitCode : undefined,
         lastStartAt: typeof s.lastStartAt === "number" ? s.lastStartAt : undefined,
         createdAt: num(s.createdAt, Date.now()),
@@ -454,6 +459,7 @@ export function agentCommand(
   settings: Settings,
   platform: Platform,
   hooksEnabled: boolean,
+  messaging = false,
 ): string | undefined {
   if (s.provider === "shell") return undefined;
   if (s.provider === "antigravity") {
@@ -464,8 +470,10 @@ export function agentCommand(
     // SessionStart hook len pre toto spustenie (`-c`), aby Desk poznal ID aj po /resume.
     // Windows override uses TOML literal strings to survive legacy PowerShell argument passing.
     const hooks = hooksEnabled ? ` -c ${envRef(platform, "PROJECT_DESK_CODEX_HOOKS")}` : "";
-    if (!s.started) return (settings.codexCommand.trim() || "codex") + hooks;
-    const resume = (settings.codexResumeCommand.trim() || "codex resume") + hooks;
+    // SPIKE: Desk's agent messaging MCP server for this launch only.
+    const mcp = hooksEnabled && messaging ? ` -c ${envRef(platform, "PROJECT_DESK_CODEX_MCP")}` : "";
+    if (!s.started) return (settings.codexCommand.trim() || "codex") + hooks + mcp;
+    const resume = (settings.codexResumeCommand.trim() || "codex resume") + hooks + mcp;
     // So známym ID sa otvorí presne tá konverzácia, inak Codex ukáže výber.
     return isUuid(s.agentSessionId) ? `${resume} ${s.agentSessionId}` : resume;
   }
@@ -474,6 +482,8 @@ export function agentCommand(
   const id = s.agentSessionId;
   if (isUuid(id)) parts.push(s.hasConversation ? `--resume ${id}` : `--session-id ${id}`);
   if (hooksEnabled) parts.push(`--settings ${envRef(platform, "PROJECT_DESK_HOOK_SETTINGS")}`);
+  // SPIKE: last, because `--mcp-config` takes a variable number of values.
+  if (hooksEnabled && messaging && !s.background) parts.push(`--mcp-config ${envRef(platform, "PROJECT_DESK_MCP_CONFIG")}`);
   return parts.join(" ");
 }
 
@@ -549,6 +559,15 @@ export function renameSession(state: PersistedState, id: string, title: string):
   if (!s || !next || next === s.title) return false;
   s.title = next;
   return true;
+}
+
+export const ROLE_MAX = 200;
+
+/** SPIKE: a session role is one line of the user's words; empty means none. */
+export function normalizeRole(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const role = value.replace(/\s+/g, " ").trim().slice(0, ROLE_MAX).trim();
+  return role || undefined;
 }
 
 export type Status =

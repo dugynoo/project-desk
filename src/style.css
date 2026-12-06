@@ -218,6 +218,30 @@ button.icon.on { color: var(--accent); }
 .notification-text { display: flex; flex-direction: column; gap: 4px; flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .notification-row time { color: var(--muted); font-size: 11px; flex-shrink: 0; }
 .notification-center .actions { flex-wrap: wrap; }
+/* SPIKE: agent messaging */
+.messaging-modal { width: min(720px, 92vw); }
+.messaging-head { display: flex; align-items: center; gap: 10px; }
+.messaging-head h3 { flex: 1; margin: 0; }
+.messaging-head button { padding: 4px 10px; border-radius: 6px; border: 1px solid var(--line); background: var(--panel-2); color: var(--text); cursor: pointer; font-size: 12px; }
+.messaging-list { display: flex; flex-direction: column; gap: 8px; max-height: 60vh; overflow: auto; margin-top: 12px; }
+.messaging-item { padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel-2); }
+.messaging-meta { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); }
+.messaging-meta > span:nth-child(2) { color: var(--text); font-weight: 600; }
+.messaging-open { margin-left: auto; padding: 1px 8px; border: 1px solid var(--line); border-radius: 4px; background: none; color: var(--muted); font-size: 11px; cursor: pointer; }
+.messaging-open:hover { color: var(--text); }
+.messaging-text { margin-top: 6px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; max-height: 220px; overflow: auto; }
+.messaging-badge { color: var(--accent); }
+.session .sub.messaging-activity { margin-top: 1px; color: var(--accent); }
+.session .sub.messaging-activity.task { color: var(--muted); }
+.session .sub.messaging-activity.answer { color: var(--text); }
+.messaging-stop { color: var(--needs); }
+.messaging-head button.danger { color: var(--needs); border-color: var(--needs); }
+.messaging-chip { padding: 0 6px; border: 1px solid var(--line); border-radius: 8px; font-size: 11px; color: var(--muted); }
+.messaging-chip.done { color: var(--accent); border-color: var(--accent); }
+.messaging-chip.partial, .messaging-chip.blocked { color: var(--needs); border-color: var(--needs); }
+.messaging-state { font-size: 11px; }
+.session .sub.messaging-role { margin-top: 1px; font-style: italic; }
+.messaging-role-input { width: 100%; box-sizing: border-box; margin: 4px 0 12px; }
 .switch-item .row-actions { margin-left: 4px; }
 .switch-item:hover .row-actions { opacity: 1; }
 
