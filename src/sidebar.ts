@@ -518,6 +518,8 @@ export function createSidebar(deps: SidebarDependencies) {
         // The messages row: projects with an agent or with messages in this run.
         if (!attentionOnly && (deps.messaging.count(p.id) > 0 || deps.agents.hasAgents(p.id))) {
           const feed = el("button", "hidden-toggle", t("messaging.row", { n: deps.messaging.count(p.id) }));
+          // After "Stop agents": no messages until the user types in one of the project's sessions.
+          if (deps.messaging.stopped(p.id)) feed.append(el("span", "messaging-stopped", ` · ${t("messaging.stoppedRow")}`));
           feed.dataset.focusId = `messaging-${p.id}`;
           feed.onclick = () => deps.messaging.show(p);
           box.append(feed);

@@ -385,9 +385,16 @@ export function createAgentMessaging(deps: Dependencies) {
       stopBtn.onclick = () => stop(p.id);
       head.append(title, stopBtn);
       const list = el("div", "messaging-list");
+      /** What the list shows: a refresh (any status change in the app) that would show the same keeps the reader's place and selection. */
+      let shown: string | undefined;
       const render = () => {
         stopBtn.hidden = !busy(p.id);
         const items = entries(p.id);
+        const view = JSON.stringify(items.map(m => [m.id, titleOf(m.fromId), titleOf(m.toId), messageState(m)]));
+        if (view === shown) return;
+        shown = view;
+        // New messages scroll into view only for a reader who is at the end of the list.
+        const atEnd = list.scrollHeight - list.scrollTop - list.clientHeight < 24;
         if (!items.length) { list.replaceChildren(el("p", "note", t("messaging.empty"))); return; }
         list.replaceChildren(...items.map(m => {
           const row = el("div", "messaging-item");
@@ -405,16 +412,17 @@ export function createAgentMessaging(deps: Dependencies) {
           row.append(meta, el("div", "messaging-text", m.text));
           return row;
         }));
-        list.scrollTop = list.scrollHeight;
+        if (atEnd) list.scrollTop = list.scrollHeight;
       };
-      render();
-      refreshOpen = render;
       const actions = el("div", "actions");
       const closeBtn = el("button", "primary", t("common.close"));
       closeBtn.onclick = close;
       actions.append(closeBtn);
       box.classList.add("messaging-modal");
       box.append(head, list, actions);
+      // Rendered once the list is in the window, so it opens at the newest message.
+      render();
+      refreshOpen = render;
     }, () => { refreshOpen = undefined; });
   }
 

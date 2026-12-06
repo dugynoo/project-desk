@@ -235,6 +235,7 @@ button.icon.on { color: var(--accent); }
 .session .sub.messaging-activity.task { color: var(--muted); }
 .session .sub.messaging-activity.answer { color: var(--text); }
 .messaging-stop { color: var(--needs); }
+.messaging-stopped { color: var(--muted); font-style: italic; }
 .messaging-head button.danger { color: var(--needs); border-color: var(--needs); }
 .messaging-chip { padding: 0 6px; border: 1px solid var(--line); border-radius: 8px; font-size: 11px; color: var(--muted); }
 .messaging-chip.done { color: var(--accent); border-color: var(--accent); }
