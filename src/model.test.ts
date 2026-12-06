@@ -648,6 +648,15 @@ test("Enter sa zopakuje, len kým pomalý agent nezačal ťah a nikto nepísal",
   assert.equal(shouldRetrySubmit("codex", idle, idle, { ...ok, observable: false }), false, "bez sledovania stavu naslepo nie");
 });
 
+test("a notice may repeat Enter for Claude too, under the same conditions", () => {
+  const done = { status: "done" as const, agentSessionId: "a" };
+  const ok = { typed: false, observable: true };
+  assert.equal(shouldRetrySubmit("claude", done, done, { ...ok, anyProvider: true }), true);
+  assert.equal(shouldRetrySubmit("claude", done, done, ok), false, "templates and phone prompts keep one Enter");
+  assert.equal(shouldRetrySubmit("claude", done, done, { ...ok, anyProvider: true, typed: true }), false, "Enter would send the user's text");
+  assert.equal(shouldRetrySubmit("claude", done, { ...done, status: "working" }, { ...ok, anyProvider: true }), false, "the turn started");
+});
+
 test("začiatok ťahu Desk vidí cez hooky alebo známy session súbor Codexu", () => {
   const id = "11111111-1111-4111-8111-111111111111";
   assert.equal(turnsObservable({ provider: "codex", agentSessionId: id }, false), true);

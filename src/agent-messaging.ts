@@ -27,8 +27,11 @@ interface Dependencies {
   toast(text: string): void;
   /** A finish held back while the session waited for an answer that will not come now. */
   announceFinished(id: string): void;
-  /** The app's shared submitter: paste, Enter, more Enters for slow-paste agents; `onEntered` after the first Enter. */
-  submit(id: string, text: string, typed?: boolean, onEntered?: () => void): Promise<void>;
+  /**
+   * The app's shared submitter: paste, Enter, more Enters for slow-paste agents; `onEntered` after the
+   * first Enter. `retryEnter`: more Enters for any agent while its turn does not start.
+   */
+  submit(id: string, text: string, typed?: boolean, onEntered?: () => void, retryEnter?: boolean): Promise<void>;
   /** Raw terminal input (Esc for "Stop agents"). */
   write(id: string, data: string): Promise<void>;
   /** Answers an agent's tool call; the hook server waits for it at most 10 s. */
@@ -213,8 +216,9 @@ export function createAgentMessaging(deps: Dependencies) {
         deps.renderSidebar();
         refreshOpen?.();
       };
-      // Called right away; a submitter that throws counts as a failed write.
-      new Promise<void>(go => go(deps.submit(target.id, text, false, onEntered))).then(settled, settled);
+      // Called right away; a submitter that throws counts as a failed write. Enter is repeated for
+      // Claude too: right after a resume its TUI may still be loading and lose the first one.
+      new Promise<void>(go => go(deps.submit(target.id, text, false, onEntered, true))).then(settled, settled);
     });
   }
 

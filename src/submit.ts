@@ -18,12 +18,15 @@ interface Dependencies {
  * while a slow-paste agent has not started its turn (see `shouldRetrySubmit`).
  * `typed`: write the text as keystrokes instead of a paste, so a slash command is recognised.
  * `onEntered`: called once the first Enter is written, before any retry; a missing session never calls it.
+ * `retryEnter`: further Enters for any agent, not only slow-paste ones (agent-message notices).
+ * Templates and phone prompts leave it off: a typed slash command may open a picker, where
+ * another Enter would choose something.
  */
 export function createSubmitter(deps: Dependencies) {
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>(r => setTimeout(r, ms)));
   const now = deps.now ?? Date.now;
 
-  return async function submit(id: string, text: string, typed = false, onEntered?: () => void): Promise<void> {
+  return async function submit(id: string, text: string, typed = false, onEntered?: () => void, retryEnter = false): Promise<void> {
     const s = deps.session(id);
     if (!s) return;
     const started = now();
@@ -40,7 +43,7 @@ export function createSubmitter(deps: Dependencies) {
       const current = deps.session(id);
       if (!current || !deps.running(id)) return;
       const after = { status: deps.statusOf(id), agentSessionId: current.agentSessionId };
-      const o = { typed: deps.typedAt(id) > started, observable: deps.observable(current) };
+      const o = { typed: deps.typedAt(id) > started, observable: deps.observable(current), anyProvider: retryEnter };
       if (!shouldRetrySubmit(current.provider, before, after, o)) return;
       await deps.write(id, "\r").catch(() => {});
     }

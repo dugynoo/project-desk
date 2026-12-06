@@ -943,14 +943,16 @@ const TURN_STATUSES: ReadonlySet<Status> = new Set(["working", "needs-you", "bac
  * started and nobody typed in the terminal. A new Codex reports its conversation as the first
  * prompt starts. An agent that was already working only queues the text, so its submit cannot
  * be told apart and Enter is not repeated; it could also confirm a question there.
+ * `anyProvider`: any agent, under the same conditions; agent-message notices use it, because a
+ * Claude that has just resumed may still be loading its conversation and lose the first Enter.
  */
 export function shouldRetrySubmit(
   provider: Provider,
   before: { status: Status; agentSessionId?: string },
   now: { status: Status; agentSessionId?: string },
-  o: { typed: boolean; observable: boolean },
+  o: { typed: boolean; observable: boolean; anyProvider?: boolean },
 ): boolean {
-  if (!SLOW_PASTE.has(provider) || o.typed || !o.observable) return false;
+  if ((!o.anyProvider && !SLOW_PASTE.has(provider)) || o.typed || !o.observable) return false;
   if (TURN_STATUSES.has(before.status) || TURN_STATUSES.has(now.status)) return false;
   return now.agentSessionId === before.agentSessionId;
 }

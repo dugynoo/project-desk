@@ -1,11 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createSubmitter } from "./submit.ts";
-import type { Session, Status } from "./model.ts";
+import { SUBMIT_RETRY_DELAYS_MS, type Session, type Status } from "./model.ts";
 
 function harness(provider: Session["provider"], opts: { startsAfter?: number; typedAt?: number } = {}) {
   const s = { id: "s", provider, projectId: "p", title: "t", agentSessionId: "a" } as Session;
   const writes: string[] = [];
+  /** Clock at each write. */
+  const times: number[] = [];
   let clock = 0;
   let status: Status = "done";
   const submit = createSubmitter({
@@ -14,20 +16,30 @@ function harness(provider: Session["provider"], opts: { startsAfter?: number; ty
     running: () => true,
     typedAt: () => opts.typedAt ?? 0,
     observable: () => true,
-    write: async (_id, data) => { writes.push(data); },
+    write: async (_id, data) => { writes.push(data); times.push(clock); },
     sleep: async ms => {
       clock += ms;
       if (opts.startsAfter !== undefined && clock >= opts.startsAfter) status = "working";
     },
     now: () => clock,
   });
-  return { submit, writes, enters: () => writes.filter(w => w === "\r").length };
+  return { submit, writes, times, enters: () => writes.filter(w => w === "\r").length };
 }
 
 test("Claude gets the paste and one Enter", async () => {
   const h = harness("claude");
   await h.submit("s", "hello");
   assert.deepEqual(h.writes, ["\x1b[200~hello\x1b[201~", "\r"]);
+});
+
+test("a notice to Claude repeats Enter while its turn does not start", async () => {
+  const h = harness("claude");
+  await h.submit("s", "hello", false, undefined, true);
+  assert.deepEqual(h.writes.slice(0, 3), ["\x1b[200~hello\x1b[201~", "\r", "\r"]);
+  assert.equal(h.times[2] - h.times[1], SUBMIT_RETRY_DELAYS_MS[0], "the second Enter after the first retry delay");
+  const once = harness("claude");
+  await once.submit("s", "hello", false, undefined);
+  assert.equal(once.enters(), 1, "without retryEnter Claude gets one Enter");
 });
 
 test("Codex gets more Enters until its turn starts", async () => {

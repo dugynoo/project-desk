@@ -105,6 +105,18 @@ test("send types a notice and read_messages returns text with the reader's rules
   assert.equal(m.log("p")[0].read, true);
 });
 
+test("message and rules notices ask the submitter to repeat a lost Enter", async () => {
+  const retries: { id: string; retryEnter?: boolean }[] = [];
+  const { m, state } = harness({
+    submit: async (id, _text, _typed, onEntered, retryEnter) => { retries.push({ id, retryEnter }); onEntered?.(); },
+  });
+  assert.equal((await m.request(send("a", "b"))).ok, true);
+  setRules(state, IMPLEMENTER, 4000);
+  m.sessionStarted("a");
+  m.statusChanged();
+  assert.deepEqual(retries, [{ id: "b", retryEnter: true }, { id: "a", retryEnter: true }]);
+});
+
 test("a failed write removes the message and tells the sender", async () => {
   const { state, runtimes } = harness();
   const broken = createAgentMessaging({
@@ -286,7 +298,7 @@ test("a turn that the submitter's last Enter starts still belongs to the notice"
   const m = createAgentMessaging({
     getState: () => state, runtimes, statusOf,
     modal: () => {}, select: () => {}, save: () => {}, renderSidebar: () => {}, toast: () => {}, announceFinished: () => {},
-    submit: (id, text, typed, onEntered) => (submitted = realSubmit(id, text, typed, onEntered)),
+    submit: (id, text, typed, onEntered, retryEnter) => (submitted = realSubmit(id, text, typed, onEntered, retryEnter)),
     write: async () => {}, reply: async () => {}, now: () => clock, timer: () => {},
   });
   assert.equal((await m.request(send("a", "b"))).ok, true);
