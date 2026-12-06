@@ -798,17 +798,22 @@ function* inputKeys(data: string): Generator<InputKey> {
  * by key. `Infinity`: unknown, and Backspace may then delete nothing. That happens after a cursor
  * move, a key that deletes or edits an unknown amount, and Enter on a draft: Enter does not always
  * send the prompt (backslash Enter is a newline in Claude Code, Enter can accept a completion), and
- * a prompt that is sent starts a turn, which clears the draft. Ctrl+C clears the input of an idle
- * agent; while a turn runs (`turnRunning`) it may only interrupt the turn. Such keys on an empty
- * prompt start no draft. Terminal reports (focus, mouse, replies) and Esc change nothing.
+ * a prompt that is sent starts a turn, which clears the draft. Such keys on an empty prompt start
+ * no draft. Terminal reports (focus, mouse, replies) and Esc change nothing.
+ * `mode`: what the agent is doing. `idle`: Ctrl+C clears the input. `turn`: Ctrl+C only interrupts
+ * the turn and the text stays. `dialog` (it asks the user, or runs a tool the user approved): the
+ * input may be the dialog's or the prompt's, so only what adds to the draft counts; Backspace, Enter
+ * and Ctrl+C never lower or clear it.
  */
-export function draftAfterInput(length: number, data: string, turnRunning = false): number {
+export function draftAfterInput(length: number, data: string, mode: "idle" | "turn" | "dialog" = "idle"): number {
   let n = length;
   for (const key of inputKeys(data)) {
     if (key.kind === "add") n += key.n;
+    else if (key.kind === "edit") { if (n > 0) n = Infinity; }
+    else if (mode === "dialog") continue;
     else if (key.kind === "delete") n = Math.max(0, n - 1);
-    else if (key.kind === "enter" || key.kind === "edit") { if (n > 0) n = Infinity; }
-    else if (key.kind === "interrupt") { if (n > 0) n = turnRunning ? Infinity : 0; }
+    else if (key.kind === "enter") { if (n > 0) n = Infinity; }
+    else if (key.kind === "interrupt") { if (n > 0) n = mode === "turn" ? Infinity : 0; }
   }
   return n;
 }

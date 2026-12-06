@@ -367,7 +367,29 @@ test("a draft edited with arrows keeps the notice held", async () => {
   assert.deepEqual(submits.map(s => s.id), ["b"], "Ctrl+C cleared the input");
 });
 
-test("Enter in a dialog over the draft keeps the notice held, and its keys start no draft", async () => {
+test("text typed while Claude runs an approved tool counts; Backspace and Enter there do not lower it", async () => {
+  const { m, state, status, submits, advance } = harness();
+  trackCodex(state);
+  // Claude stays needs-you until the approved tool finishes, and its prompt takes a follow-up meanwhile.
+  status.b = "needs-you";
+  assert.match((await m.request(send("a", "b"))).text, /approval/);
+  m.terminalInput("b", "abc");
+  m.terminalInput("b", "\x7f\x7f\x7f");
+  m.terminalInput("b", "\r");
+  status.b = "working";
+  m.statusChanged();
+  status.b = "done";
+  advance(TYPING_QUIET_MS + 1);
+  m.statusChanged();
+  assert.equal(submits.length, 0, "the follow-up may still be in the prompt");
+  assert.equal(m.activity("b")?.kind, "held");
+  // Outside needs-you Backspace counts down as before.
+  m.terminalInput("b", "\x7f\x7f\x7f");
+  advance(TYPING_QUIET_MS + 1);
+  assert.deepEqual(submits.map(s => s.id), ["b"]);
+});
+
+test("Enter in a dialog over the draft keeps the notice held; an answer key's count goes with idle Ctrl+C", async () => {
   const { m, state, status, submits, advance } = harness();
   trackCodex(state);
   m.terminalInput("b", "hi");
@@ -383,14 +405,18 @@ test("Enter in a dialog over the draft keeps the notice held, and its keys start
   m.statusChanged();
   assert.equal(submits.length, 0);
   assert.equal(m.activity("b")?.kind, "held");
-  // Keys that answer a dialog over an empty prompt leave no draft behind.
+  // A key that answers a dialog over an empty prompt leaves a small count (safe: it holds longer);
+  // Ctrl+C on the idle agent clears it.
   const empty = harness();
   trackCodex(empty.state);
   empty.status.b = "needs-you";
   empty.m.terminalInput("b", "1");
   empty.status.b = "done";
   empty.advance(TYPING_QUIET_MS + 1);
-  assert.match((await empty.m.request(send("a", "b"))).text, /Delivered/);
+  assert.match((await empty.m.request(send("a", "b"))).text, /user is typing/);
+  empty.m.terminalInput("b", "\x03");
+  empty.advance(TYPING_QUIET_MS + 1);
+  assert.deepEqual(empty.submits.map(s => s.id), ["b"]);
 });
 
 test("Enter that leaves the text in the input keeps the notice held until the turn starts", async () => {
@@ -463,6 +489,7 @@ test("the target row says the message waits for the user's text", async () => {
   const row = m.activity("b");
   assert.equal(row?.kind, "held");
   assert.match(row?.hint ?? "", /Implementer/, "names the sender");
+  assert.match(row?.hint ?? "", /Ctrl\+C while the agent is idle/, "says how to clear a prompt that looks empty");
   const drawn = renders;
   m.terminalInput("b", "\x7f");
   assert.equal(renders, drawn, "part of the draft is left");

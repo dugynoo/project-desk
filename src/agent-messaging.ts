@@ -596,10 +596,11 @@ export function createAgentMessaging(deps: Dependencies) {
     terminalInput(sessionId: string, data: string) {
       if (isTypedInput(data)) typed(sessionId);
       const status = deps.statusOf(sessionId);
-      // Keys answer the dialog (approval, question), not the prompt: the draft under it stays as it is.
-      if (status === "needs-you") return;
+      // A key may answer a dialog over the draft; Claude also stays needs-you while an approved tool
+      // runs, and its prompt takes a follow-up meanwhile. So there, only what adds to the draft counts.
+      const mode = status === "needs-you" ? "dialog" : status === "working" || status === "background-task" ? "turn" : "idle";
       const before = draft.get(sessionId) ?? 0;
-      const after = draftAfterInput(before, data, status === "working" || status === "background-task");
+      const after = draftAfterInput(before, data, mode);
       if (after > 0) draft.set(sessionId, after);
       else draft.delete(sessionId);
       // Deleting text is typing too: the quiet period still applies.

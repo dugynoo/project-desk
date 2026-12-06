@@ -660,8 +660,16 @@ test("draft length follows typing, deleting and sending, and gives up on cursor 
   assert.equal(draftAfterInput(0, "x\\\r"), Infinity, "backslash Enter is a newline in Claude Code");
   assert.equal(draftAfterInput(5, "\x03"), 0, "Ctrl+C clears the input of an idle agent");
   assert.equal(draftAfterInput(Infinity, "\x03"), 0);
-  assert.equal(draftAfterInput(5, "\x03", true), Infinity, "while a turn runs Ctrl+C may only interrupt it");
-  assert.equal(draftAfterInput(0, "\x03", true), 0);
+  assert.equal(draftAfterInput(5, "\x03", "turn"), Infinity, "while a turn runs Ctrl+C only interrupts it");
+  assert.equal(draftAfterInput(0, "\x03", "turn"), 0);
+  // While the agent waits on a dialog or runs an approved tool: text counts, keys that lower or clear it do not.
+  assert.equal(draftAfterInput(0, "abc", "dialog"), 3);
+  assert.equal(draftAfterInput(3, "\x7f\x7f\x7f", "dialog"), 3, "Backspace may answer the dialog");
+  assert.equal(draftAfterInput(3, "\r", "dialog"), 3, "Enter answers the dialog");
+  assert.equal(draftAfterInput(3, "\x03", "dialog"), 3);
+  assert.equal(draftAfterInput(0, "\x1b[200~hi\x1b[201~\x1b\r", "dialog"), 3);
+  assert.equal(draftAfterInput(2, "\x1b[D", "dialog"), Infinity);
+  assert.equal(draftAfterInput(0, "\x1b[D", "dialog"), 0);
   assert.equal(draftAfterInput(2, "\x1b[D"), Infinity, "after a cursor move Backspace may delete nothing");
   assert.equal(draftAfterInput(0, "\x1b[A"), 0, "navigation alone starts no draft");
   assert.equal(draftAfterInput(Infinity, "\x7f"), Infinity);
