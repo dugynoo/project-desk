@@ -122,12 +122,16 @@ export function createAgentMessaging(deps: Dependencies) {
    * An answer to the session's own request is still to be typed, or the turn it starts is still to
    * be reported. Once a final answer is in the log its sender no longer awaits it, but that turn may
    * come up to the grace later; a finish announced before then would notify the user twice.
-   * A notice with only new requests does not count: the turn it starts is not this task.
+   * A notice with only new requests does not count: the turn it starts is not this task. Nor does
+   * one held for the user's half-written prompt: it waits for the user, who should hear of the finish.
    */
   function answerAhead(id: string, at: number): boolean {
     const d = deliveries.get(id);
     if (d?.continues && at - d.at < DELIVERY_GRACE_MS) return true;
-    if (!pending.has(id) && !delivering.has(id)) return false;
+    if (!delivering.has(id)) {
+      const target = sessionById(id);
+      if (!pending.has(id) || !target || hold(target, at) === "typing") return false;
+    }
     return continuesOwnTask(log, log.filter(m => m.toId === id && !m.read));
   }
 

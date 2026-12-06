@@ -364,6 +364,24 @@ test("a finish while its answer waits to be typed is held", async () => {
   assert.deepEqual(announced, []);
 });
 
+test("a held finish is announced when its answer waits for the user's half-written prompt", async () => {
+  const { m, status, announced, advance } = harness();
+  assert.equal((await m.request(send("a", "b"))).ok, true);
+  const request = m.log("p")[0];
+  advance(1000);
+  status.b = "working";
+  m.turnStarted("b");
+  assert.equal(m.quietFinish("a", "done"), true);
+  // The user starts a prompt in a and leaves it; the answer must not submit it, so it waits for them.
+  m.userInput("a");
+  advance(30_000);
+  const final = await m.request(req("b", "send_message", { reply_to: request.id, text: "Status: done\nResult: ok\nEvidence: none", expects_reply: false }));
+  assert.match(final.text, /user is typing/, final.text);
+  delete status.b;
+  m.statusChanged();
+  assert.deepEqual(announced, ["a"], "the user hears that a is done and finds the answer waiting");
+});
+
 test("a finish while only a new request waits to be typed still notifies", async () => {
   const { m, status } = harness();
   status.a = "working";
