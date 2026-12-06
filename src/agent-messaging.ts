@@ -29,9 +29,10 @@ interface Dependencies {
   announceFinished(id: string): void;
   /**
    * The app's shared submitter: paste, Enter, more Enters for slow-paste agents; `onEntered` after the
-   * first Enter. `retryEnter`: more Enters for any agent while its turn does not start.
+   * first Enter. `keepRetrying`: more Enters for any agent while its turn does not start, and only
+   * while it returns true.
    */
-  submit(id: string, text: string, typed?: boolean, onEntered?: () => void, retryEnter?: boolean): Promise<void>;
+  submit(id: string, text: string, typed?: boolean, onEntered?: () => void, keepRetrying?: () => boolean): Promise<void>;
   /** Raw terminal input (Esc for "Stop agents"). */
   write(id: string, data: string): Promise<void>;
   /** Answers an agent's tool call; the hook server waits for it at most 10 s. */
@@ -75,6 +76,8 @@ export function createAgentMessaging(deps: Dependencies) {
   const unattended = new Map<string, number>();
   /** Projects whose agents the user stopped: no messages until the user types in one of their sessions. */
   const stoppedProjects = new Set<string>();
+  /** How many times the user stopped each project's agents: a notice begun before a Stop presses no more Enters. */
+  const stops = new Map<string, number>();
   /** Agents of a project the user stopped that have not been told yet; their next tool result says so. */
   const stopUntold = new Set<string>();
   /** Cancelled messages whose sender has been told. */
@@ -226,7 +229,10 @@ export function createAgentMessaging(deps: Dependencies) {
       };
       // Called right away; a submitter that throws counts as a failed write. Enter is repeated for
       // Claude too: right after a resume its TUI may still be loading and lose the first one.
-      new Promise<void>(go => go(deps.submit(target.id, text, false, onEntered, true))).then(settled, settled);
+      // "Stop agents" ends the repeats: a late Enter would send the notice after the brake.
+      const generation = stops.get(target.projectId) ?? 0;
+      const keepRetrying = () => (stops.get(target.projectId) ?? 0) === generation;
+      new Promise<void>(go => go(deps.submit(target.id, text, false, onEntered, keepRetrying))).then(settled, settled);
     });
   }
 
@@ -243,6 +249,8 @@ export function createAgentMessaging(deps: Dependencies) {
     const at = now();
     // A session that is no longer an agent cannot read its messages; it never gets a notice.
     cancel(log.filter(m => !m.read && !isAgent(sessionById(m.toId))));
+    // Nor is it told of a Stop later, should it become an agent again (closed, profile removed or deleted).
+    for (const id of [...stopUntold]) if (!isAgent(sessionById(id))) stopUntold.delete(id);
     for (const id of [...pending.keys()]) {
       const target = sessionById(id);
       if (!isAgent(target)) { pending.delete(id); continue; }
@@ -493,6 +501,8 @@ export function createAgentMessaging(deps: Dependencies) {
       if (isAgent(s)) stopUntold.add(id);
     }
     stoppedProjects.add(projectId);
+    // Notices being typed press no more Enters.
+    stops.set(projectId, (stops.get(projectId) ?? 0) + 1);
     deps.renderSidebar();
     refreshOpen?.();
     deps.toast(t("messaging.stopped", { n: interrupted }));
@@ -573,17 +583,23 @@ export function createAgentMessaging(deps: Dependencies) {
      */
     userInput(sessionId: string) {
       typed(sessionId);
+      const before = draft.get(sessionId) ?? 0;
       draft.set(sessionId, Infinity);
+      // The row of a target with a pending notice now says it waits for this prompt.
+      if (pending.has(sessionId) && before === 0) deps.renderSidebar();
     },
     /**
      * Every chunk of input written into a session's terminal. Typed or pasted text counts as the
      * user's input; every key updates the length of the half-written prompt, and a held notice
-     * goes once it is sent or deleted. Keeps only that number, never the characters.
+     * goes once it is sent (its turn starts) or deleted. Keeps only that number, never the characters.
      */
     terminalInput(sessionId: string, data: string) {
       if (isTypedInput(data)) typed(sessionId);
+      const status = deps.statusOf(sessionId);
+      // Keys answer the dialog (approval, question), not the prompt: the draft under it stays as it is.
+      if (status === "needs-you") return;
       const before = draft.get(sessionId) ?? 0;
-      const after = draftAfterInput(before, data);
+      const after = draftAfterInput(before, data, status === "working" || status === "background-task");
       if (after > 0) draft.set(sessionId, after);
       else draft.delete(sessionId);
       // Deleting text is typing too: the quiet period still applies.
@@ -629,6 +645,8 @@ export function createAgentMessaging(deps: Dependencies) {
      * notice once it is free, unless it already read these rules in this run of the app.
      */
     sessionStarted(sessionId: string) {
+      // A new process has an empty prompt.
+      draft.delete(sessionId);
       const s = sessionById(sessionId);
       if (s) markRules(s);
       schedule();

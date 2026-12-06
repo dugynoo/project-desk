@@ -4,7 +4,7 @@ import { createAgentMonitor } from "./agent-monitor.ts";
 import { createAgentUpdates } from "./agent-updates.ts";
 import { createSystemNotifications } from "./system-notifications.ts";
 import { hideSearch, openSearch, setSearchTheme } from "./terminal-search.ts";
-import { removeProjectState, applyPanePreset, savePanePreset, paneDropSide, dropOnPane, isTurnStart, AGENT_INPUT_MODES_RESET, AGENT_EXIT_SETTLE_MS } from "./model.ts";
+import { removeProjectState, applyPanePreset, savePanePreset, paneDropSide, dropOnPane, isTurnStart, isUserKeyInput, AGENT_INPUT_MODES_RESET, AGENT_EXIT_SETTLE_MS } from "./model.ts";
 import { showChanges } from "./changes.ts";
 import { createSidebar } from "./sidebar.ts";
 import { showPalette, actionLabel, bindingLabel, type PaletteAction } from "./actions.ts";
@@ -149,7 +149,7 @@ function renderStatusSoon() {
   renderSoon();
 }
 
-/** When the user last typed in each terminal; a repeated Enter must not send their text. */
+/** When the user last pressed a key in each terminal; a repeated Enter must not send their text or act on their keys. */
 const lastTyped = new Map<string, number>();
 const submit = createSubmitter({
   session: id => state.sessions.find(s => s.id === id),
@@ -267,8 +267,12 @@ const { setupLinks, openEditor, openTextEditor, openFile, openFolder, openFolder
 const createRuntime = createTerminalFactory({
   toast,
   getState: () => state, isMac: () => info.platform === "macos", runtimes, setupLinks, isAppShortcut, handleGlobalKey,
-  isWatched, unread, renderSidebar, notify, select, onTyped: id => { lastTyped.set(id, Date.now()); agentUpdates.input(id); },
-  onInput: (id, data) => agentMessaging.terminalInput(id, data),
+  isWatched, unread, renderSidebar, notify, select, onTyped: id => agentUpdates.input(id),
+  onInput: (id, data) => {
+    // Any key the user presses (Backspace, arrows, Esc too) stops the submitter's extra Enters; terminal replies do not.
+    if (isUserKeyInput(data)) lastTyped.set(id, Date.now());
+    agentMessaging.terminalInput(id, data);
+  },
 });
 const terminalLifecycle = createTerminalLifecycle({
   getState: () => state, getInfo: () => info, runtimes, statuses, unread, agentMonitor,

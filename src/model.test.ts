@@ -11,6 +11,7 @@ import {
   agentToolsState,
   diffLines,
   draftAfterInput,
+  isUserKeyInput,
   appWheelSteps,
   fileOpenTarget,
   remoteChatSources,
@@ -653,8 +654,14 @@ test("draft length follows typing, deleting and sending, and gives up on cursor 
   assert.equal(draftAfterInput(0, "abc"), 3);
   assert.equal(draftAfterInput(3, "\x7f\x7f\x7f"), 0);
   assert.equal(draftAfterInput(0, "\x7f"), 0, "never below 0");
-  assert.equal(draftAfterInput(2, "\r"), 0, "Enter sends the prompt");
-  assert.equal(draftAfterInput(5, "\x03"), 0, "Ctrl+C clears the input");
+  // Enter may leave the text in the input (backslash Enter, a completion); a turn start clears it.
+  assert.equal(draftAfterInput(2, "\r"), Infinity, "Enter does not always send the prompt");
+  assert.equal(draftAfterInput(0, "\r"), 0);
+  assert.equal(draftAfterInput(0, "x\\\r"), Infinity, "backslash Enter is a newline in Claude Code");
+  assert.equal(draftAfterInput(5, "\x03"), 0, "Ctrl+C clears the input of an idle agent");
+  assert.equal(draftAfterInput(Infinity, "\x03"), 0);
+  assert.equal(draftAfterInput(5, "\x03", true), Infinity, "while a turn runs Ctrl+C may only interrupt it");
+  assert.equal(draftAfterInput(0, "\x03", true), 0);
   assert.equal(draftAfterInput(2, "\x1b[D"), Infinity, "after a cursor move Backspace may delete nothing");
   assert.equal(draftAfterInput(0, "\x1b[A"), 0, "navigation alone starts no draft");
   assert.equal(draftAfterInput(Infinity, "\x7f"), Infinity);
@@ -674,6 +681,18 @@ test("draft length follows typing, deleting and sending, and gives up on cursor 
   assert.equal(draftAfterInput(0, "\x1b[200~\x1b[201~"), 1, "a paste counts at least one character");
   assert.equal(draftAfterInput(0, "\n"), 1, "Ctrl+J is a newline");
   assert.equal(draftAfterInput(0, "😀é"), 2);
+});
+
+test("keys the user pressed are told apart from terminal replies", () => {
+  for (const key of ["a", "\x1b[200~x\x1b[201~", "\x7f", "\b", "\r", "\x03", "\t", "\x15", "\x1b", "\x1b\r", "\x1b\x7f", "\x1bb",
+    "\x1b[A", "\x1b[1;5D", "\x1bOH", "\x1bOP", "\x1b[3~", "\x1b[5~", "\x1b[Z", "\x1b[Ia"]) {
+    assert.equal(isUserKeyInput(key), true, JSON.stringify(key));
+  }
+  for (const reply of ["", "\x1b[I", "\x1b[O", "\x1b[<0;10;5M", "\x1b[<0;10;5m", "\x1b[M !!", "\x1b]11;rgb:1e1e/1e1e/1e1e\x1b\\",
+    "\x1b]10;rgb:ffff/ffff/ffff\x07", "\x1bP>|xterm.js(6.0.0)\x1b\\", "\x1b_Gi=1;OK\x1b\\", "\x1b[12;5R", "\x1b[?1;2c", "\x1b[>0;276;0c",
+    "\x1b[0n", "\x1b[?2004;1$y", "\x1b[8;24;80t", "\x1b[I\x1b[O"]) {
+    assert.equal(isUserKeyInput(reply), false, JSON.stringify(reply));
+  }
 });
 
 test("a notice may repeat Enter for Claude too, under the same conditions", () => {

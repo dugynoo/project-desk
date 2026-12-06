@@ -34,12 +34,22 @@ test("Claude gets the paste and one Enter", async () => {
 
 test("a notice to Claude repeats Enter while its turn does not start", async () => {
   const h = harness("claude");
-  await h.submit("s", "hello", false, undefined, true);
+  await h.submit("s", "hello", false, undefined, () => true);
   assert.deepEqual(h.writes.slice(0, 3), ["\x1b[200~hello\x1b[201~", "\r", "\r"]);
   assert.equal(h.times[2] - h.times[1], SUBMIT_RETRY_DELAYS_MS[0], "the second Enter after the first retry delay");
   const once = harness("claude");
   await once.submit("s", "hello", false, undefined);
-  assert.equal(once.enters(), 1, "without retryEnter Claude gets one Enter");
+  assert.equal(once.enters(), 1, "without keepRetrying Claude gets one Enter");
+});
+
+test("keepRetrying ends the further Enters as soon as it turns false, for Codex too", async () => {
+  let checks = 0;
+  const h = harness("codex");
+  await h.submit("s", "hello", false, undefined, () => ++checks < 2);
+  assert.equal(h.enters(), 2, "one retry, then the guard said stop");
+  const stopped = harness("codex");
+  await stopped.submit("s", "hello", false, undefined, () => false);
+  assert.equal(stopped.enters(), 1);
 });
 
 test("Codex gets more Enters until its turn starts", async () => {

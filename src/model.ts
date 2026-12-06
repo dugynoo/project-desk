@@ -696,8 +696,13 @@ export function isTypedInput(data: string): boolean {
 const PASTE_START = "\x1b[200~";
 const PASTE_END = "\x1b[201~";
 
-/** What one key or terminal report does to the length of a half-written prompt. */
-type DraftEffect = "add" | "edit" | "none";
+/**
+ * One key the user pressed, or one report the terminal sent, as it affects a half-written prompt:
+ * `add` characters, `delete` one (Backspace), `enter`, `interrupt` (Ctrl+C), `edit` with an unknown
+ * effect (cursor moves, word deletes, other Ctrl keys), a `key` with none (Esc, Page Up, F keys)
+ * and a `reply` (focus, mouse and other terminal reports: no key at all).
+ */
+type InputKey = { kind: "add"; n: number } | { kind: "delete" | "enter" | "interrupt" | "edit" | "key" | "reply" };
 
 /** Arrows, Home and End (CSI or SS3, with or without modifiers) and Delete: they move the cursor or delete after it. */
 function editsAroundCursor(final: string, params: string): boolean {
@@ -705,82 +710,116 @@ function editsAroundCursor(final: string, params: string): boolean {
   return final === "~" && ["1", "3", "4", "7", "8"].includes(params.split(";")[0]);
 }
 
-/** The escape sequence at `i` (data[i] is Esc): where it ends and its effect. */
-function escapeSequence(data: string, i: number): { end: number; effect: DraftEffect } {
+/**
+ * A CSI sequence only the terminal sends: private parameters (`<` SGR mouse, `?` and `>` device
+ * attributes and modes), intermediates (`$y` mode reports), focus reports, the X10 mouse report,
+ * cursor position (`R`), status (`n`) and window (`t`) reports.
+ */
+function csiReply(params: string, intermediates: string, final: string): boolean {
+  if (/^[<=>?]/.test(params) || intermediates) return true;
+  if (params === "" && "IOM".includes(final)) return true;
+  return "Rnt".includes(final);
+}
+
+/** The escape sequence at `i` (data[i] is Esc): where it ends and what it is. */
+function escapeSequence(data: string, i: number): { end: number; key: InputKey } {
   const next = data[i + 1];
   // A lone Esc.
-  if (next === undefined) return { end: i + 1, effect: "none" };
+  if (next === undefined) return { end: i + 1, key: { kind: "key" } };
   // Shift+Enter and Alt+Enter: a newline in the prompt.
-  if (next === "\r" || next === "\n") return { end: i + 2, effect: "add" };
+  if (next === "\r" || next === "\n") return { end: i + 2, key: { kind: "add", n: 1 } };
   // Alt+Backspace deletes a word.
-  if (next === "\x7f" || next === "\b") return { end: i + 2, effect: "edit" };
+  if (next === "\x7f" || next === "\b") return { end: i + 2, key: { kind: "edit" } };
   const rest = data.slice(i);
+  const altKey = { end: i + 1 + String.fromCodePoint(data.codePointAt(i + 1)!).length, key: { kind: "edit" } as InputKey };
   if (next === "[") {
-    const csi = /^\x1b\[([0-?]*)[ -/]*([@-~])/.exec(rest);
-    if (!csi) return { end: data.length, effect: "none" };
+    const csi = /^\x1b\[([0-?]*)([ -/]*)([@-~])/.exec(rest);
+    // Alt+[ alone.
+    if (!csi) return altKey;
+    const [all, params, intermediates, final] = csi;
     // An X10 mouse report carries three raw bytes after `\x1b[M`.
-    const extra = csi[2] === "M" && csi[1] === "" ? 3 : 0;
-    return { end: Math.min(data.length, i + csi[0].length + extra), effect: editsAroundCursor(csi[2], csi[1]) ? "edit" : "none" };
+    const extra = final === "M" && params === "" ? 3 : 0;
+    const kind = csiReply(params, intermediates, final) ? "reply" : editsAroundCursor(final, params) ? "edit" : "key";
+    return { end: Math.min(data.length, i + all.length + extra), key: { kind } };
   }
   if (next === "O") {
     const ss3 = /^\x1bO([0-9;]*)([@-~])/.exec(rest);
-    if (!ss3) return { end: data.length, effect: "none" };
-    return { end: i + ss3[0].length, effect: editsAroundCursor(ss3[2], "") ? "edit" : "none" };
+    if (!ss3) return altKey;
+    return { end: i + ss3[0].length, key: { kind: editsAroundCursor(ss3[2], "") ? "edit" : "key" } };
   }
   // Terminal replies in OSC, DCS, APC, PM and SOS strings run up to BEL or ST.
   if ("]P_^X".includes(next)) {
     const bel = data.indexOf("\x07", i + 2);
     const st = data.indexOf("\x1b\\", i + 2);
-    if (st >= 0 && (bel < 0 || st < bel)) return { end: st + 2, effect: "none" };
-    return { end: bel >= 0 ? bel + 1 : data.length, effect: "none" };
+    if (st >= 0 && (bel < 0 || st < bel)) return { end: st + 2, key: { kind: "reply" } };
+    if (bel >= 0) return { end: bel + 1, key: { kind: "reply" } };
+    return altKey;
   }
   // Esc and then a control key: the Esc alone, the key is read next.
-  if (next < " ") return { end: i + 1, effect: "none" };
+  if (next < " ") return { end: i + 1, key: { kind: "key" } };
   // Alt+key: Alt+B and Alt+F move the cursor by a word, Alt+D deletes one.
-  return { end: i + 1 + String.fromCodePoint(data.codePointAt(i + 1)!).length, effect: "edit" };
+  return altKey;
 }
 
-/**
- * Approximate length of the user's half-written prompt after one chunk of terminal input, read key
- * by key (a chunk can hold several). `Infinity`: unknown, because the cursor moved or a key deleted
- * an unknown amount; Backspace may then delete nothing, so only Enter (`\r`, the prompt is sent),
- * Ctrl+C (Claude Code and Codex clear the input) or a turn start end it. Such keys on an empty
- * prompt start no draft. Terminal reports (focus, mouse, replies) and a lone Esc change nothing.
- */
-export function draftAfterInput(length: number, data: string): number {
-  let n = length;
-  const edit = () => { if (n > 0) n = Infinity; };
+/** The keys and terminal reports in one chunk of terminal input (a chunk can hold several). */
+function* inputKeys(data: string): Generator<InputKey> {
   let i = 0;
   while (i < data.length) {
     const c = data[i];
     if (data.startsWith(PASTE_START, i)) {
       const end = data.indexOf(PASTE_END, i + PASTE_START.length);
       const pasted = data.slice(i + PASTE_START.length, end < 0 ? data.length : end);
-      n += Math.max(1, [...pasted].length);
+      yield { kind: "add", n: Math.max(1, [...pasted].length) };
       i = end < 0 ? data.length : end + PASTE_END.length;
-    } else if (c === "\x1b") {
-      const key = escapeSequence(data, i);
-      if (key.effect === "add") n++;
-      else if (key.effect === "edit") edit();
-      i = key.end;
-    } else if (c === "\r" || c === "\x03") {
-      n = 0;
-      i++;
-    } else if (c === "\x7f" || c === "\b") {
-      n = Math.max(0, n - 1);
-      i++;
-    } else if (c === "\n") {
-      n++;
-      i++;
-    } else if (c < " ") {
-      edit();
-      i++;
-    } else {
-      n++;
-      i += String.fromCodePoint(data.codePointAt(i)!).length;
+      continue;
+    }
+    if (c === "\x1b") {
+      const sequence = escapeSequence(data, i);
+      yield sequence.key;
+      i = sequence.end;
+      continue;
+    }
+    i++;
+    if (c === "\r") yield { kind: "enter" };
+    else if (c === "\x03") yield { kind: "interrupt" };
+    else if (c === "\x7f" || c === "\b") yield { kind: "delete" };
+    else if (c === "\n") yield { kind: "add", n: 1 };
+    else if (c < " ") yield { kind: "edit" };
+    else {
+      // The rest of a surrogate pair.
+      if (c >= "\ud800" && c <= "\udbff" && data[i] >= "\udc00" && data[i] <= "\udfff") i++;
+      yield { kind: "add", n: 1 };
     }
   }
+}
+
+/**
+ * Approximate length of the user's half-written prompt after one chunk of terminal input, read key
+ * by key. `Infinity`: unknown, and Backspace may then delete nothing. That happens after a cursor
+ * move, a key that deletes or edits an unknown amount, and Enter on a draft: Enter does not always
+ * send the prompt (backslash Enter is a newline in Claude Code, Enter can accept a completion), and
+ * a prompt that is sent starts a turn, which clears the draft. Ctrl+C clears the input of an idle
+ * agent; while a turn runs (`turnRunning`) it may only interrupt the turn. Such keys on an empty
+ * prompt start no draft. Terminal reports (focus, mouse, replies) and Esc change nothing.
+ */
+export function draftAfterInput(length: number, data: string, turnRunning = false): number {
+  let n = length;
+  for (const key of inputKeys(data)) {
+    if (key.kind === "add") n += key.n;
+    else if (key.kind === "delete") n = Math.max(0, n - 1);
+    else if (key.kind === "enter" || key.kind === "edit") { if (n > 0) n = Infinity; }
+    else if (key.kind === "interrupt") { if (n > 0) n = turnRunning ? Infinity : 0; }
+  }
   return n;
+}
+
+/**
+ * The chunk holds a key the user pressed (also Backspace, arrows, Esc, Ctrl keys, Enter, a paste),
+ * not only terminal replies (focus, mouse, cursor position, device attributes, OSC/DCS/APC strings).
+ */
+export function isUserKeyInput(data: string): boolean {
+  for (const key of inputKeys(data)) if (key.kind !== "reply") return true;
+  return false;
 }
 
 /** Reštart na novú verziu agenta nesmie nič stratiť ani prerušiť: len nečinná, práve nesledovaná

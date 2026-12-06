@@ -189,6 +189,7 @@ test("the rules notice carries only the agent's name, shortened like a message n
 
 test("the cancel note tells the sender what was cancelled and that it may send again", () => {
   assert.equal(cancelNote({ stopped: false, cancelled: [] }), undefined);
+  assert.match(STOP_NOTE, /: earlier messages not read yet were cancelled/, "not a message sent after Stop was lifted");
   assert.equal(cancelNote({ stopped: true, cancelled: [] }), `${STOP_NOTE}\nIf the user asks you to send something again, send it.`);
   assert.equal(cancelNote({ stopped: false, cancelled: [{ id: "ab12cd34", target: "Reviewer" }, { id: "ef56ab78", target: "Tester" }] }), [
     "Message ab12cd34 to \"Reviewer\" was cancelled before it was read.",

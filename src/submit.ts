@@ -4,7 +4,7 @@ interface Dependencies {
   session(id: string): Session | undefined;
   statusOf(id: string): Status;
   running(id: string): boolean;
-  /** When the user last typed in the session's terminal (ms, `Date.now()`), 0 if never. */
+  /** When the user last pressed a key in the session's terminal, Backspace and arrows too (ms, `Date.now()`), 0 if never. */
   typedAt(id: string): number;
   /** Whether Desk sees this agent start a turn (Codex: hooks or a known conversation). */
   observable(s: Session): boolean;
@@ -18,15 +18,15 @@ interface Dependencies {
  * while a slow-paste agent has not started its turn (see `shouldRetrySubmit`).
  * `typed`: write the text as keystrokes instead of a paste, so a slash command is recognised.
  * `onEntered`: called once the first Enter is written, before any retry; a missing session never calls it.
- * `retryEnter`: further Enters for any agent, not only slow-paste ones (agent-message notices).
- * Templates and phone prompts leave it off: a typed slash command may open a picker, where
- * another Enter would choose something.
+ * `keepRetrying`: further Enters for any agent, not only slow-paste ones, and only while it returns
+ * true (agent-message notices: "Stop agents" ends them). Templates and phone prompts leave it out:
+ * a typed slash command may open a picker, where another Enter would choose something.
  */
 export function createSubmitter(deps: Dependencies) {
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>(r => setTimeout(r, ms)));
   const now = deps.now ?? Date.now;
 
-  return async function submit(id: string, text: string, typed = false, onEntered?: () => void, retryEnter = false): Promise<void> {
+  return async function submit(id: string, text: string, typed = false, onEntered?: () => void, keepRetrying?: () => boolean): Promise<void> {
     const s = deps.session(id);
     if (!s) return;
     const started = now();
@@ -40,10 +40,11 @@ export function createSubmitter(deps: Dependencies) {
     if (!text) return;
     for (const wait of SUBMIT_RETRY_DELAYS_MS) {
       await sleep(wait);
+      if (keepRetrying && !keepRetrying()) return;
       const current = deps.session(id);
       if (!current || !deps.running(id)) return;
       const after = { status: deps.statusOf(id), agentSessionId: current.agentSessionId };
-      const o = { typed: deps.typedAt(id) > started, observable: deps.observable(current), anyProvider: retryEnter };
+      const o = { typed: deps.typedAt(id) > started, observable: deps.observable(current), anyProvider: keepRetrying !== undefined };
       if (!shouldRetrySubmit(current.provider, before, after, o)) return;
       await deps.write(id, "\r").catch(() => {});
     }

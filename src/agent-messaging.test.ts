@@ -105,16 +105,43 @@ test("send types a notice and read_messages returns text with the reader's rules
   assert.equal(m.log("p")[0].read, true);
 });
 
-test("message and rules notices ask the submitter to repeat a lost Enter", async () => {
-  const retries: { id: string; retryEnter?: boolean }[] = [];
+test("message and rules notices ask the submitter to repeat a lost Enter until Stop", async () => {
+  const retries: { id: string; keepRetrying?: () => boolean }[] = [];
   const { m, state } = harness({
-    submit: async (id, _text, _typed, onEntered, retryEnter) => { retries.push({ id, retryEnter }); onEntered?.(); },
+    submit: async (id, _text, _typed, onEntered, keepRetrying) => { retries.push({ id, keepRetrying }); onEntered?.(); },
   });
   assert.equal((await m.request(send("a", "b"))).ok, true);
   setRules(state, IMPLEMENTER, 4000);
   m.sessionStarted("a");
   m.statusChanged();
-  assert.deepEqual(retries, [{ id: "b", retryEnter: true }, { id: "a", retryEnter: true }]);
+  assert.deepEqual(retries.map(r => [r.id, r.keepRetrying?.()]), [["b", true], ["a", true]]);
+  m.stop("p");
+  assert.deepEqual(retries.map(r => r.keepRetrying?.()), [false, false], "the brake ends the Enters of notices begun before it");
+});
+
+test("Stop during a notice's retries presses no further Enter", async () => {
+  const { state, runtimes } = harness();
+  let clock = 1_000_000;
+  let sleeps = 0;
+  const enters: string[] = [];
+  let submitted: Promise<void> = Promise.resolve();
+  // The app's submitter: Codex never starts its turn, so it would press Enter three more times.
+  const realSubmit = createSubmitter({
+    session: id => state.sessions.find(s => s.id === id), statusOf: () => "done", running: () => true, typedAt: () => 0, observable: () => true,
+    write: async (id, data) => { if (data === "\r") enters.push(id); },
+    // The user presses Stop during the first retry wait.
+    sleep: async ms => { clock += ms; if (++sleeps === 2) m.stop("p"); },
+    now: () => clock,
+  });
+  const m = createAgentMessaging({
+    getState: () => state, runtimes, statusOf: () => "done",
+    modal: () => {}, select: () => {}, save: () => {}, renderSidebar: () => {}, toast: () => {}, announceFinished: () => {},
+    submit: (id, text, typed, onEntered, keepRetrying) => (submitted = realSubmit(id, text, typed, onEntered, keepRetrying)),
+    write: async () => {}, reply: async () => {}, now: () => clock, timer: () => {},
+  });
+  assert.equal((await m.request(send("a", "b"))).ok, true);
+  await submitted;
+  assert.deepEqual(enters, ["b"], "only the first Enter");
 });
 
 test("a failed write removes the message and tells the sender", async () => {
@@ -246,6 +273,18 @@ test("after Stop the note comes before a failed result too, but never into the i
   assert.equal((await m.request(send("b", "a"))).text, STOPPED_TEXT);
 });
 
+test("an agent that lost its profile after Stop hears nothing of it later", async () => {
+  const { m, state } = harness();
+  m.stop("p");
+  const b = state.sessions.find(s => s.id === "b")!;
+  delete b.agentProfileId;
+  m.statusChanged();
+  b.agentProfileId = REVIEWER;
+  const r = await m.request(req("b", "read_messages"));
+  assert.equal(r.text.includes(STOP_NOTE), false, r.text);
+  assert.ok((await m.request(req("a", "read_messages"))).text.startsWith(STOP_NOTE), "a stayed an agent: it is told");
+});
+
 test("list_sessions keeps valid JSON with the note", async () => {
   const { m } = harness();
   m.stop("p");
@@ -326,6 +365,92 @@ test("a draft edited with arrows keeps the notice held", async () => {
   m.terminalInput("b", "\x03");
   advance(TYPING_QUIET_MS + 1);
   assert.deepEqual(submits.map(s => s.id), ["b"], "Ctrl+C cleared the input");
+});
+
+test("Enter in a dialog over the draft keeps the notice held, and its keys start no draft", async () => {
+  const { m, state, status, submits, advance } = harness();
+  trackCodex(state);
+  m.terminalInput("b", "hi");
+  assert.match((await m.request(send("a", "b"))).text, /user is typing/);
+  // The agent asks for approval; the user answers with "y" and Enter. The draft is still under the dialog.
+  status.b = "needs-you";
+  m.terminalInput("b", "y");
+  m.terminalInput("b", "\r");
+  status.b = "working";
+  m.statusChanged();
+  status.b = "done";
+  advance(TYPING_QUIET_MS + 1);
+  m.statusChanged();
+  assert.equal(submits.length, 0);
+  assert.equal(m.activity("b")?.kind, "held");
+  // Keys that answer a dialog over an empty prompt leave no draft behind.
+  const empty = harness();
+  trackCodex(empty.state);
+  empty.status.b = "needs-you";
+  empty.m.terminalInput("b", "1");
+  empty.status.b = "done";
+  empty.advance(TYPING_QUIET_MS + 1);
+  assert.match((await empty.m.request(send("a", "b"))).text, /Delivered/);
+});
+
+test("Enter that leaves the text in the input keeps the notice held until the turn starts", async () => {
+  const { m, state, status, submits, advance } = harness();
+  trackCodex(state);
+  m.terminalInput("b", "x\\");
+  assert.match((await m.request(send("a", "b"))).text, /user is typing/);
+  // Backslash Enter: a newline in Claude Code, nothing is sent.
+  m.terminalInput("b", "\r");
+  advance(TYPING_QUIET_MS + 1);
+  m.statusChanged();
+  assert.equal(submits.length, 0, "the text may still be in the input");
+  // A real send starts a turn; the notice goes once the agent is free again.
+  status.b = "working";
+  m.turnStarted("b");
+  status.b = "done";
+  m.statusChanged();
+  assert.deepEqual(submits.map(s => s.id), ["b"]);
+});
+
+test("Ctrl+C while the agent works keeps the notice held; on an idle agent it releases it", async () => {
+  const { m, state, status, submits, advance } = harness();
+  trackCodex(state);
+  status.b = "working";
+  m.terminalInput("b", "hi");
+  assert.match((await m.request(send("a", "b"))).text, /working/);
+  // It may only interrupt the turn and leave the text in the input.
+  m.terminalInput("b", "\x03");
+  status.b = "done";
+  advance(TYPING_QUIET_MS + 1);
+  m.statusChanged();
+  assert.equal(submits.length, 0);
+  assert.equal(m.activity("b")?.kind, "held");
+  // On the idle agent Ctrl+C clears the input.
+  m.terminalInput("b", "\x03");
+  advance(TYPING_QUIET_MS + 1);
+  assert.deepEqual(submits.map(s => s.id), ["b"]);
+});
+
+test("a restarted agent has an empty prompt: its old draft holds nothing", async () => {
+  const { m, state, advance } = harness();
+  trackCodex(state);
+  m.terminalInput("b", "hi");
+  advance(TYPING_QUIET_MS + 1);
+  m.sessionStarted("b");
+  assert.match((await m.request(send("a", "b"))).text, /Delivered/);
+});
+
+test("a template or phone prompt that holds a pending notice redraws the row", async () => {
+  let renders = 0;
+  const { m, state, status } = harness({ renderSidebar: () => { renders++; } });
+  trackCodex(state);
+  status.b = "working";
+  assert.match((await m.request(send("a", "b"))).text, /working/);
+  const drawn = renders;
+  m.userInput("b");
+  assert.equal(renders, drawn + 1);
+  assert.equal(m.activity("b")?.kind, "held");
+  m.userInput("b");
+  assert.equal(renders, drawn + 1, "already held");
 });
 
 test("the target row says the message waits for the user's text", async () => {
@@ -424,7 +549,7 @@ test("a turn that the submitter's last Enter starts still belongs to the notice"
   const m = createAgentMessaging({
     getState: () => state, runtimes, statusOf,
     modal: () => {}, select: () => {}, save: () => {}, renderSidebar: () => {}, toast: () => {}, announceFinished: () => {},
-    submit: (id, text, typed, onEntered, retryEnter) => (submitted = realSubmit(id, text, typed, onEntered, retryEnter)),
+    submit: (id, text, typed, onEntered, keepRetrying) => (submitted = realSubmit(id, text, typed, onEntered, keepRetrying)),
     write: async () => {}, reply: async () => {}, now: () => clock, timer: () => {},
   });
   assert.equal((await m.request(send("a", "b"))).ok, true);

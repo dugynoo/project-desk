@@ -40,7 +40,7 @@ export const NOT_AGENT_TEXT = "This session is not a Project Desk agent (it has 
 /** The user pressed "Stop agents"; messages resume once they type in a session of the project. */
 export const STOPPED_TEXT = "The user stopped the agents in this project. No messages, not even answers, can be sent until the user types in one of its sessions. Tell the user where you are and wait for them.";
 /** Told once to each agent of a project whose agents the user stopped, in its next tool result. */
-export const STOP_NOTE = "The user stopped the agents in this project: messages not read yet were cancelled and agents working on a task from another agent were interrupted, so answers to your earlier requests will not come.";
+export const STOP_NOTE = "The user stopped the agents in this project: earlier messages not read yet were cancelled and agents working on a task from another agent were interrupted, so answers to your earlier requests will not come.";
 
 /**
  * What the sender has not been told yet: the user stopped its project's agents, and its messages
