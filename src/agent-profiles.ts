@@ -249,8 +249,9 @@ export function createAgentProfiles(deps: Dependencies) {
         name.setAttribute("aria-invalid", String(v.clash));
         ok.disabled = !v.name || !v.role || v.clash;
         const room = rulesRoom("claude", { title: v.name ?? "", role: v.role ?? "" });
-        long.hidden = normalizeRules(rules.value).length <= room;
-        long.textContent = t("agents.rulesLong", { n: Math.floor(room / 100) * 100 });
+        // The live region stays in the tree; only its text changes, and only when it does.
+        const warning = normalizeRules(rules.value).length > room ? t("agents.rulesLong", { n: Math.floor(room / 100) * 100 }) : "";
+        if (long.textContent !== warning) long.textContent = warning;
       };
       const submit = () => {
         const v = values();
