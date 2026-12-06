@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createAgentMessaging } from "./agent-messaging.ts";
-import { instructionsText, NOT_AGENT_TEXT, rulesNotice, rulesNoticeNeeded, STOPPED_TEXT, TYPING_QUIET_MS } from "./agent-messaging-rules.ts";
+import { instructionsText, NOT_AGENT_TEXT, rulesNotice, rulesNoticeNeeded, STOP_NOTE, STOPPED_TEXT, TYPING_QUIET_MS } from "./agent-messaging-rules.ts";
 import { createSubmitter } from "./submit.ts";
 import { emptyState, type Provider, type Session, type Status } from "./model.ts";
 import type { AgentToolRequest } from "./ipc.ts";
@@ -186,7 +186,7 @@ test("after Stop messages are refused until the user types in the project", asyn
   assert.equal(m.stopped("p"), true);
   const refused = await m.request(send("a", "b"));
   assert.equal(refused.ok, false);
-  assert.equal(refused.text, STOPPED_TEXT);
+  assert.ok(refused.text.endsWith(`\n\n${STOPPED_TEXT}`), refused.text);
   assert.equal(submits.length, 0);
   m.userInput("a");
   assert.equal(m.stopped("p"), false);
@@ -215,6 +215,69 @@ test("Stop cancels undelivered messages and interrupts agents working on another
   assert.deepEqual(writes, [{ id: "b", data: "\x1b" }]);
   assert.equal(broker.log("p")[1].cancelled, true);
   assert.equal(broker.busy("p"), false);
+});
+
+test("after Stop the sender learns its message was cancelled", async () => {
+  const { m } = harness();
+  m.userInput("b");
+  assert.match((await m.request(send("a", "b"))).text, /waits/);
+  const id = m.log("p")[0].id;
+  m.stop("p");
+  const told = await m.request(req("a", "read_messages"));
+  assert.equal(told.ok, true);
+  assert.ok(told.text.startsWith(`${STOP_NOTE}\n`), told.text);
+  assert.match(told.text, new RegExp(`Message ${id} to "Reviewer" was cancelled before it was read\\.`));
+  assert.match(told.text, /If the user asks you to send something again, send it\.\n\nNo new messages/);
+  const again = await m.request(req("a", "read_messages"));
+  assert.equal(again.text.includes(STOP_NOTE), false, "told once");
+  assert.equal(again.text.includes(id), false);
+});
+
+test("after Stop the note comes before a failed result too, but never into the instructions", async () => {
+  const { m, state } = harness();
+  m.stop("p");
+  // The MCP server asks for them at the agent's start: they become its instructions, which Claude cuts past a length.
+  const instructions = await m.request(req("b", "instructions"));
+  assert.equal(instructions.text, instructionsOf(state, "b"));
+  // b had no messages; it is an agent of the stopped project all the same, and hears it with its first tool call.
+  const refused = await m.request(send("b", "a"));
+  assert.equal(refused.ok, false);
+  assert.equal(refused.text, `${STOP_NOTE}\nIf the user asks you to send something again, send it.\n\n${STOPPED_TEXT}`);
+  assert.equal((await m.request(send("b", "a"))).text, STOPPED_TEXT);
+});
+
+test("list_sessions keeps valid JSON with the note", async () => {
+  const { m } = harness();
+  m.stop("p");
+  const r = await m.request(req("a", "list_sessions"));
+  const v = JSON.parse(r.text) as { notice?: string; sessions: unknown[] };
+  assert.ok(v.notice?.includes(STOP_NOTE), r.text);
+  assert.equal(v.sessions.length, 2);
+  assert.equal((JSON.parse((await m.request(req("a", "list_sessions"))).text) as { notice?: string }).notice, undefined);
+});
+
+test("a message cancelled because the target is no longer an agent is reported to its sender", async () => {
+  const { m, state } = harness();
+  m.userInput("b");
+  assert.match((await m.request(send("a", "b"))).text, /waits/);
+  const id = m.log("p")[0].id;
+  delete state.sessions.find(s => s.id === "b")!.agentProfileId;
+  m.statusChanged();
+  const r = await m.request(req("a", "read_messages"));
+  assert.match(r.text, new RegExp(`Message ${id} to "Reviewer" was cancelled before it was read\\.`));
+  assert.equal(r.text.includes(STOP_NOTE), false, "nobody stopped the agents");
+});
+
+test("the send acknowledgement says Stop cancels it", async () => {
+  const { m } = harness();
+  const ending = " If the user stops the agents before it is read, it is cancelled.";
+  const delivered = await m.request(send("a", "b"));
+  assert.match(delivered.text, /Delivered/);
+  assert.ok(delivered.text.endsWith(ending), delivered.text);
+  m.userInput("b");
+  const held = await m.request(send("a", "b", "Ešte toto"));
+  assert.match(held.text, /waits/);
+  assert.ok(held.text.endsWith(ending), held.text);
 });
 
 test("a notice waits while the user is typing", async () => {

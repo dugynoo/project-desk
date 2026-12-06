@@ -1,9 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  agentDrivenAfterTurnStart, agentRulesText, answerStatus, awaitingReply, checkReply, continuesOwnTask, endsChain, formatInbox, holdReason,
+  agentDrivenAfterTurnStart, agentRulesText, answerStatus, awaitingReply, cancelNote, checkReply, continuesOwnTask, endsChain, formatInbox, holdReason,
   instructionsText, INSTRUCTIONS_SAFE, MAX_REPLIES, messageNotice, newMessageId, NO_TOOLS_TEXT, NOT_AGENT_TEXT, parseSendArgs, resolveTarget,
-  rulesNotice, rulesNoticeNeeded, STOPPED_TEXT, type AgentInfo, type AgentMessage,
+  rulesNotice, rulesNoticeNeeded, STOP_NOTE, STOPPED_TEXT, type AgentInfo, type AgentMessage,
 } from "./agent-messaging-rules.ts";
 import type { Session } from "./model.ts";
 
@@ -169,6 +169,17 @@ test("the rules notice carries only the agent's name, shortened like a message n
   assert.equal(rulesNotice(long), `[Project Desk] You are the agent "${name}" in this project. Read your role and rules with the Project Desk read_messages tool.`);
   assert.ok(messageNotice({ title: long, provider: "claude" }).includes(`"${name}"`));
   assert.equal(rulesNotice("N".repeat(40)).includes(`"${"N".repeat(40)}"`), true);
+});
+
+test("the cancel note tells the sender what was cancelled and that it may send again", () => {
+  assert.equal(cancelNote({ stopped: false, cancelled: [] }), undefined);
+  assert.equal(cancelNote({ stopped: true, cancelled: [] }), `${STOP_NOTE}\nIf the user asks you to send something again, send it.`);
+  assert.equal(cancelNote({ stopped: false, cancelled: [{ id: "ab12cd34", target: "Reviewer" }, { id: "ef56ab78", target: "Tester" }] }), [
+    "Message ab12cd34 to \"Reviewer\" was cancelled before it was read.",
+    "Message ef56ab78 to \"Tester\" was cancelled before it was read.",
+    "If the user asks you to send something again, send it.",
+  ].join("\n"));
+  assert.ok(cancelNote({ stopped: true, cancelled: [{ id: "ab12cd34", target: "Reviewer" }] })!.startsWith(`${STOP_NOTE}\nMessage ab12cd34`));
 });
 
 test("refusals say why and what to do", () => {

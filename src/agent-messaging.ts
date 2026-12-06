@@ -9,7 +9,7 @@ import { el } from "./dom.ts";
 import { t } from "./i18n.ts";
 import { agentProfile, draftAfterInput, isTypedInput, isUuid, type PersistedState, type Project, type Session, type Status } from "./model.ts";
 import {
-  agentDrivenAfterTurnStart, answerStatus, awaitingReply, checkReply, continuesOwnTask, DELIVERY_GRACE_MS, endsChain, formatInbox,
+  agentDrivenAfterTurnStart, answerStatus, awaitingReply, cancelNote, checkReply, continuesOwnTask, DELIVERY_GRACE_MS, endsChain, formatInbox,
   HOLD_TEXT, holdReason, instructionsText, MAX_UNATTENDED, messageNotice, newMessageId, NO_TOOLS_TEXT, NOT_AGENT_TEXT, openRequests,
   parseSendArgs, resolveTarget, rulesNotice, rulesNoticeNeeded, STOPPED_TEXT, unattendedLimitText, type AgentInfo, type AgentMessage,
   type HoldReason,
@@ -75,6 +75,10 @@ export function createAgentMessaging(deps: Dependencies) {
   const unattended = new Map<string, number>();
   /** Projects whose agents the user stopped: no messages until the user types in one of their sessions. */
   const stoppedProjects = new Set<string>();
+  /** Agents of a project the user stopped that have not been told yet; their next tool result says so. */
+  const stopUntold = new Set<string>();
+  /** Cancelled messages whose sender has been told. */
+  const cancelReported = new Set<string>();
   let refreshOpen: (() => void) | undefined;
   /** Sessions with unread messages whose notice waits until the agent is free; value = latest sender. */
   const pending = new Map<string, string>();
@@ -278,6 +282,14 @@ export function createAgentMessaging(deps: Dependencies) {
     timer(() => { scheduled = false; flush(); }, FLUSH_MS);
   }
 
+  /** Cancellations the agent has not been told of yet, as a note; marks them told. */
+  function cancelNoteFor(id: string): string | undefined {
+    const stopped = stopUntold.delete(id);
+    const cancelled = log.filter(m => m.fromId === id && m.cancelled && !cancelReported.has(m.id));
+    for (const m of cancelled) cancelReported.add(m.id);
+    return cancelNote({ stopped, cancelled: cancelled.map(m => ({ id: m.id, target: titleOf(m.toId) })) });
+  }
+
   async function handle(req: AgentToolRequest): Promise<AgentToolResult> {
     const state = deps.getState();
     const from = state.sessions.find(s => s.id === req.from);
@@ -286,12 +298,38 @@ export function createAgentMessaging(deps: Dependencies) {
     const p = state.projects.find(x => x.id === from.projectId);
     if (!own || !p) return fail(NOT_AGENT_TEXT);
     const reader = { title: from.title, role: own.role, rules: own.rules };
+    // Asked by the MCP server at the agent's start, not by the agent: the text becomes its instructions,
+    // which Claude Code cuts past a length (see rulesNoticeNeeded), so it carries no note.
     if (req.tool === "instructions") return ok(instructionsText(reader));
+    // Answers to cancelled messages will not come: the agent hears it in its next tool result.
+    const note = cancelNoteFor(from.id);
     const agents = state.sessions.flatMap(s => {
       const profile = s.projectId === p.id ? agentProfile(state, s) : undefined;
       return profile ? [{ s, profile }] : [];
     });
-    const peers = agents.map(a => a.s);
+    if (req.tool === "list_sessions") {
+      return ok(JSON.stringify({
+        // A field of its own, so the result stays valid JSON.
+        ...(note ? { notice: note } : {}),
+        project: p.name,
+        you: from.id,
+        sessions: agents.map(({ s, profile }) => {
+          return {
+            id: s.id, name: s.title, provider: s.provider, profile: profile.name, role: profile.role, status: deps.statusOf(s.id),
+            running: running(s.id), messages: hasTools(s.id), ...(s.id === from.id ? { you: true } : {}),
+          };
+        }),
+      }, null, 2));
+    }
+    const result = await answer(req, state, from, reader, p, agents.map(a => a.s));
+    return note ? { ...result, text: `${note}\n\n${result.text}` } : result;
+  }
+
+  /** read_messages and send_message for a verified agent. */
+  async function answer(
+    req: AgentToolRequest, state: PersistedState, from: Session, reader: { title: string; role: string; rules: string }, p: Project,
+    peers: readonly Session[],
+  ): Promise<AgentToolResult> {
     if (req.tool === "read_messages") {
       const inbox = log.filter(m => m.toId === from.id && !m.read);
       for (const m of inbox) m.read = true;
@@ -306,18 +344,6 @@ export function createAgentMessaging(deps: Dependencies) {
         return { id: s.id, title: s.title, provider: s.provider, ...(role ? { role } : {}) };
       };
       return ok(formatInbox(inbox, sender, reader));
-    }
-    if (req.tool === "list_sessions") {
-      return ok(JSON.stringify({
-        project: p.name,
-        you: from.id,
-        sessions: agents.map(({ s, profile }) => {
-          return {
-            id: s.id, name: s.title, provider: s.provider, profile: profile.name, role: profile.role, status: deps.statusOf(s.id),
-            running: running(s.id), messages: hasTools(s.id), ...(s.id === from.id ? { you: true } : {}),
-          };
-        }),
-      }, null, 2));
     }
     if (stoppedProjects.has(p.id)) return fail(STOPPED_TEXT);
     const args = parseSendArgs(req.args);
@@ -357,7 +383,7 @@ export function createAgentMessaging(deps: Dependencies) {
       return fail(`Could not deliver the message to "${target.title}".`);
     }
     if (endsChain(message)) answers.set(target.id, message.id);
-    if (log.length > MAX_LOG) log.splice(0, log.length - MAX_LOG);
+    if (log.length > MAX_LOG) for (const m of log.splice(0, log.length - MAX_LOG)) cancelReported.delete(m.id);
     unattended.set(p.id, sent + 1);
     if (deps.getState().ui.activeSessionId !== target.id) unseen.set(target.id, (unseen.get(target.id) ?? 0) + 1);
     deps.renderSidebar();
@@ -368,7 +394,7 @@ export function createAgentMessaging(deps: Dependencies) {
     const where = held
       ? `Message ${message.id} waits in the inbox of "${target.title}" (${target.provider}): ${HOLD_TEXT[held]}. Project Desk delivers it as soon as it is free.`
       : `Delivered to "${target.title}" (${target.provider}) as message ${message.id}.`;
-    return ok(`${where} ${next}`);
+    return ok(`${where} ${next} If the user stops the agents before it is read, it is cancelled.`);
   }
 
   /** The answer to one tool call; `onRequest` sends it back to the agent. */
@@ -463,6 +489,8 @@ export function createAgentMessaging(deps: Dependencies) {
       pending.delete(id); deferred.delete(id); agentDriven.delete(id); deliveries.delete(id);
       // Nothing Desk was about to type goes in after the brake; a later start or rules change tells the agent again.
       rulesPending.delete(id);
+      // Nothing is typed to tell the agents either: each hears it in its next tool result.
+      if (isAgent(s)) stopUntold.add(id);
     }
     stoppedProjects.add(projectId);
     deps.renderSidebar();

@@ -39,6 +39,22 @@ export interface AgentInfo { id: string; title: string; provider: Provider; role
 export const NOT_AGENT_TEXT = "This session is not a Project Desk agent (it has no agent profile in this project), so it cannot use the messaging tools. Tell the user; they can give it a profile with \"Agent profile…\" in the session menu.";
 /** The user pressed "Stop agents"; messages resume once they type in a session of the project. */
 export const STOPPED_TEXT = "The user stopped the agents in this project. No messages, not even answers, can be sent until the user types in one of its sessions. Tell the user where you are and wait for them.";
+/** Told once to each agent of a project whose agents the user stopped, in its next tool result. */
+export const STOP_NOTE = "The user stopped the agents in this project: messages not read yet were cancelled and agents working on a task from another agent were interrupted, so answers to your earlier requests will not come.";
+
+/**
+ * What the sender has not been told yet: the user stopped its project's agents, and its messages
+ * cancelled before they were read (Stop, target no longer an agent or restarted without the tools,
+ * failed notice). Undefined when there is nothing to tell.
+ */
+export function cancelNote(o: { stopped: boolean; cancelled: readonly { id: string; target: string }[] }): string | undefined {
+  const lines = [
+    ...(o.stopped ? [STOP_NOTE] : []),
+    ...o.cancelled.map(m => `Message ${m.id} to "${m.target}" was cancelled before it was read.`),
+  ];
+  return lines.length ? [...lines, "If the user asks you to send something again, send it."].join("\n") : undefined;
+}
+
 /** The target runs without Project Desk's messaging tools, so it could not read the message. */
 export const NO_TOOLS_TEXT = (name: string) =>
   `"${name}" runs without the Project Desk messaging tools and could not read the message. Ask the user to restart it in Project Desk.`;
