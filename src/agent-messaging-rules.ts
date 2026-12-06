@@ -52,9 +52,13 @@ export function agentRulesText(o: { title: string; role: string; rules: string }
   return o.rules ? `${text}\n\nYour rules, set by the user:\n${o.rules}` : text;
 }
 
-/** The MCP server's instructions for the agent: how notices work, its own role and rules, then the shared rules. */
+/**
+ * The MCP server's instructions for the agent: how notices work, the shared rules, then its own role
+ * and rules. The shared safety rules come first, so the user's long rules (up to 4000 characters)
+ * cannot push them to the end, where a client that shortens instructions would cut them.
+ */
 export function instructionsText(o: { title: string; role: string; rules: string }): string {
-  return `${NOTICE_INTRO}\n\n${agentRulesText(o)}\n\n${RULES}`;
+  return `${NOTICE_INTRO}\n\n${RULES}\n\n${agentRulesText(o)}`;
 }
 
 export interface SendArgs { to: string; text: string; replyTo?: string; expectsReply?: boolean }

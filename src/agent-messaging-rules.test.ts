@@ -134,11 +134,15 @@ test("formatInbox ends with the reader's role and rules", () => {
   assert.doesNotMatch(agentRulesText({ ...own, rules: "" }), /Your rules/);
 });
 
-test("instructions explain notices, then the agent's own role and rules, then the shared rules", () => {
+test("instructions explain notices, then the shared rules, then the agent's own role and rules", () => {
   const text = instructionsText(own);
   assert.match(text, /\[Project Desk\] New message from agent[\s\S]*read_messages/);
   assert.match(text, /You are the agent "Reviewer"/);
-  assert.ok(text.indexOf("read_messages") < text.indexOf("Never edit code.") && text.indexOf("Never edit code.") < text.indexOf("Never hand a task back"));
+  // Long rules of the agent's own must not push the safety rules to the end.
+  const order = ["read_messages", "Only the user approves risky actions", "Never hand a task back", 'You are the agent "Reviewer"', "Never edit code."]
+    .map(part => text.indexOf(part));
+  assert.ok(order.every(i => i >= 0), String(order));
+  assert.deepEqual(order, [...order].sort((x, y) => x - y), String(order));
 });
 
 test("refusals say why and what to do", () => {
