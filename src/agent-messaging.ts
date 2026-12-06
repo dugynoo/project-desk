@@ -114,6 +114,19 @@ export function createAgentMessaging(deps: Dependencies) {
   const awaiting = (id: string, at: number) => awaitingReply(log, id, at, target => mayAnswer(target, at));
 
   /**
+   * An answer to the session's own request is still to be typed, or the turn it starts is still to
+   * be reported. Once a final answer is in the log its sender no longer awaits it, but that turn may
+   * come up to the grace later; a finish announced before then would notify the user twice.
+   * A notice with only new requests does not count: the turn it starts is not this task.
+   */
+  function answerAhead(id: string, at: number): boolean {
+    const d = deliveries.get(id);
+    if (d?.continues && at - d.at < DELIVERY_GRACE_MS) return true;
+    if (!pending.has(id) && !delivering.has(id)) return false;
+    return continuesOwnTask(log, log.filter(m => m.toId === id && !m.read));
+  }
+
+  /**
    * Types the notice for the target's unread messages. Resolves true once the first Enter is
    * written (the submitter's further Enters go on in the background: a tool call must not wait
    * for them) and false when nothing reached the terminal; those messages are then cancelled.
@@ -176,7 +189,7 @@ export function createAgentMessaging(deps: Dependencies) {
     for (const id of [...deferred]) {
       const status = deps.statusOf(id);
       if (status !== "done" && status !== "idle") { deferred.delete(id); continue; }
-      if (awaiting(id, at)) continue;
+      if (awaiting(id, at) || answerAhead(id, at)) continue;
       deferred.delete(id);
       deps.announceFinished(id);
     }
@@ -438,12 +451,14 @@ export function createAgentMessaging(deps: Dependencies) {
     },
     /**
      * A finish that should not notify the user: the agent did a task another agent gave it,
-     * or it waits for an answer (then it notifies once the agents it waits for are done).
+     * or it waits for an answer (then it notifies once the agents it waits for are done) or for
+     * the turn an answer it got starts.
      */
     quietFinish(sessionId: string, next: Status): boolean {
       if (next !== "done" || !isAgent(sessionById(sessionId))) return false;
       if (agentDriven.has(sessionId)) return true;
-      if (!awaiting(sessionId, now())) return false;
+      const at = now();
+      if (!awaiting(sessionId, at) && !answerAhead(sessionId, at)) return false;
       deferred.add(sessionId);
       schedule();
       return true;

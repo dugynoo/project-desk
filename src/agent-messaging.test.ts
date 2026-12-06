@@ -3,14 +3,17 @@ import assert from "node:assert/strict";
 import { createAgentMessaging } from "./agent-messaging.ts";
 import { NOT_AGENT_TEXT, STOPPED_TEXT } from "./agent-messaging-rules.ts";
 import { createSubmitter } from "./submit.ts";
-import { emptyState, type Provider, type Session } from "./model.ts";
+import { emptyState, type Provider, type Session, type Status } from "./model.ts";
 import type { AgentToolRequest } from "./ipc.ts";
 
 const IMPLEMENTER = "11111111-1111-4111-8111-111111111111";
 const REVIEWER = "22222222-2222-4222-8222-222222222222";
 
-/** Project p: agents a (Implementer, claude) and b (Reviewer, codex), classic claude session c. */
-function harness() {
+/**
+ * Project p: agents a (Implementer, claude) and b (Reviewer, codex), classic claude session c.
+ * Statuses default to "done"; set `status[id]` to change one. `over` replaces dependencies.
+ */
+function harness(over: Partial<Parameters<typeof createAgentMessaging>[0]> = {}) {
   const state = emptyState();
   state.projects.push({ id: "p", name: "P", path: "/p", agentProfiles: [
     { id: IMPLEMENTER, name: "Implementer", role: "Implementer: píše kód", rules: "Píš testy.", provider: "claude" },
@@ -25,22 +28,26 @@ function harness() {
   const submits: { id: string; text: string }[] = [];
   const writes: { id: string; data: string }[] = [];
   const timers: (() => void)[] = [];
+  const status: Record<string, Status> = {};
+  const announced: string[] = [];
   let clock = 1_000_000;
   const m = createAgentMessaging({
-    getState: () => state, runtimes, statusOf: () => "done",
-    modal: () => {}, select: () => {}, save: () => {}, renderSidebar: () => {}, toast: () => {}, announceFinished: () => {},
+    getState: () => state, runtimes, statusOf: id => status[id] ?? "done",
+    modal: () => {}, select: () => {}, save: () => {}, renderSidebar: () => {}, toast: () => {},
+    announceFinished: id => { announced.push(id); },
     submit: async (id, text, _typed, onEntered) => { submits.push({ id, text }); onEntered?.(); },
     write: async (id, data) => { writes.push({ id, data }); },
     reply: async () => {},
     now: () => clock,
     timer: fn => { timers.push(fn); },
+    ...over,
   });
   /** Moves the clock and runs the timers that were due by then. */
   const advance = (ms: number) => {
     clock += ms;
     for (const fn of timers.splice(0)) fn();
   };
-  return { state, runtimes, m, submits, writes, advance, session };
+  return { state, runtimes, m, submits, writes, advance, session, status, announced };
 }
 
 const req = (from: string, tool: AgentToolRequest["tool"], args: unknown = {}): AgentToolRequest => ({ requestId: "r", from, tool, args });
@@ -294,4 +301,73 @@ test("a turn that the submitter's last Enter starts still belongs to the notice"
   m.turnStarted("b");
   status = "done";
   assert.equal(m.quietFinish("b", "done"), true);
+});
+
+/** a asks b, b works on it and a's finish is held; then b sends its final answer to a. */
+async function answeredWhileHeld() {
+  const h = harness();
+  const { m, status, advance } = h;
+  assert.equal((await m.request(send("a", "b"))).ok, true);
+  const request = m.log("p")[0];
+  advance(1000);
+  status.b = "working";
+  m.turnStarted("b");
+  assert.equal(m.quietFinish("a", "done"), true, "a waits for b's answer");
+  advance(30_000);
+  const final = await m.request(req("b", "send_message", { reply_to: request.id, text: "Status: done\nResult: ok\nEvidence: none", expects_reply: false }));
+  assert.match(final.text, /Delivered/, final.text);
+  return h;
+}
+
+test("a waiting sender's finish stays held until the turn its answer starts", async () => {
+  const { m, status, announced, advance } = await answeredWhileHeld();
+  // b's own finish flushes (so does the 2-second timer) before a reports the turn the answer started.
+  delete status.b;
+  m.statusChanged();
+  advance(2000);
+  assert.deepEqual(announced, [], "no finish while a is about to continue with the answer");
+  status.a = "working";
+  m.turnStarted("a");
+  delete status.a;
+  assert.equal(m.quietFinish("a", "done"), false, "the user hears once, when a really finishes");
+  advance(20_000);
+  assert.deepEqual(announced, []);
+});
+
+test("a held finish is announced when the answer starts no turn", async () => {
+  const { m, status, announced, advance } = await answeredWhileHeld();
+  delete status.b;
+  m.statusChanged();
+  advance(2000);
+  assert.deepEqual(announced, []);
+  advance(15_000);
+  assert.deepEqual(announced, ["a"]);
+});
+
+test("a finish while its answer waits to be typed is held", async () => {
+  const { m, status, announced, submits, advance } = harness();
+  assert.equal((await m.request(send("a", "b"))).ok, true);
+  const request = m.log("p")[0];
+  advance(1000);
+  status.b = "working";
+  m.turnStarted("b");
+  // The answer comes while a still works on its own turn, so its notice waits.
+  status.a = "working";
+  const final = await m.request(req("b", "send_message", { reply_to: request.id, text: "Status: done\nResult: ok\nEvidence: none", expects_reply: false }));
+  assert.match(final.text, /waits/, final.text);
+  status.a = "done";
+  delete status.b;
+  assert.equal(m.quietFinish("a", "done"), true, "the answer's notice is still to come");
+  m.statusChanged();
+  assert.deepEqual(submits.map(s => s.id), ["b", "a"]);
+  advance(2000);
+  assert.deepEqual(announced, []);
+});
+
+test("a finish while only a new request waits to be typed still notifies", async () => {
+  const { m, status } = harness();
+  status.a = "working";
+  assert.match((await m.request(send("b", "a"))).text, /waits/);
+  status.a = "done";
+  assert.equal(m.quietFinish("a", "done"), false, "the turn that request starts is not a's task");
 });
