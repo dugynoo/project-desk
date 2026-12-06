@@ -160,6 +160,15 @@ Status support follows the [documented hooks](https://www.antigravity.google/doc
 ### Prompt templates
 Press **✦** or **Ctrl+Shift+T**. Templates can be shared by all projects or belong to one project. A template is pasted into the active session as a single bracketed paste and can optionally be sent right away. Codex and Antigravity on Windows read a paste as key presses and turn an early Enter into a new line, so Desk waits longer before Enter and presses it again while the agent has not started (only when Desk can see its status and you have not typed in the meantime); messages from the phone are sent the same way.
 
+### Agents
+An agent is a Claude or Codex session with a profile that can exchange messages with other agents in the same project.
+
+- **Agent library:** open **▾** next to a project and choose **Agent library…**. A profile has a name (60 characters), a one-line role that other agents see (200) and rules only that agent gets (4000), plus a default provider (Claude or Codex). Profiles can be copied from another project. They are stored by Project Desk, not in the repository.
+- **Create an agent:** **⇄ New agent…** starts a session from a profile. On an existing Claude or Codex session choose **Agent profile…**; the messaging tools appear after the session restarts. A Claude session kept running in the background cannot be an agent, so Claude agents run in the foreground even with **Keep sessions running**. Antigravity cannot be an agent. Agents need hooks turned on, and Codex agents also need a Codex version that supports the per-launch tool configuration.
+- **Messages:** every agent gets three tools: list the agents in the project, send a message and read messages. Desk types a one-line notice into the target terminal and the agent reads the message with its tool. Replies go back to the sender. The **Agent messages** window (**⇄ Agent messages** row) shows the log (last 300 messages).
+- **Limits:** a message is at most 8000 characters, an agent answers a message at most 2 times, at most 10 messages pass between agents without you typing, and a project allows 30 messages per 10 minutes. **■ Stop agents** cancels undelivered messages and blocks new ones until you type in the project.
+- **Privacy:** messages live only in memory. They are never saved and never sent to the phone. Agent tools are approved for that launch only; no global agent settings are changed.
+
 ### Command palette and keyboard shortcuts
 
 Open the command palette with **Ctrl+Shift+P** (Cmd+Shift+P on macOS), or the
@@ -334,6 +343,7 @@ Windows, macOS and Linux AppImage installations offer the signed built-in update
 - **Default app:** only an existing file that the terminal link resolved can be opened. Programs, scripts, installers and shortcuts (`.exe`, `.bat`, `.ps1`, `.sh`, `.app`, `.lnk`, files without an extension…) never open with the default app, because that would run them. The check is in Rust and Settings cannot turn it off.
 - **Editors** start directly as a program with an argument list, without `cmd` or a shell. The path is always a separate argument. On Windows a custom program must be an `.exe` or `.com`.
 - **No orphan processes:** on Windows the app runs inside a Job Object with `KILL_ON_JOB_CLOSE`, so all terminals and agents end with the app, even after a crash. Editors start outside the Job Object and stay open when the app closes. Each terminal also gets its own nested Job Object, so closing, pausing or restarting a session ends everything it started (agents, MCP servers, dev servers), not just the shell. A shell that exits on its own leaves its background processes running until the app closes. On macOS and Linux, closing a terminal sends SIGHUP to its process groups, then SIGTERM and SIGKILL 3 seconds apart to groups that are still running.
+- **Agent messages** stay in memory (never saved or sent to hooks, watchers or the phone). The agent messaging tools are approved per launch only, through a per-launch MCP config; nothing global is written.
 - **Permissions are bypassed by default.** The default commands are `claude --dangerously-skip-permissions` and `codex --dangerously-bypass-approvals-and-sandbox`, so agents run commands without asking. Change them in ⚙ Settings.
 
 ## Tech stack
