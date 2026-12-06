@@ -1,5 +1,5 @@
 import { createTerminalFactory, attachWebgl, initWebglRecovery, fitTerminal, reclaimSize, type Runtime } from "./terminal-runtime.ts";
-import { createTerminalLifecycle, type OutputChunk } from "./terminal-lifecycle.ts";
+import { createTerminalLifecycle, type LifecycleRuntime, type OutputChunk } from "./terminal-lifecycle.ts";
 import { createAgentMonitor } from "./agent-monitor.ts";
 import { createAgentUpdates } from "./agent-updates.ts";
 import { createSystemNotifications } from "./system-notifications.ts";
@@ -16,6 +16,7 @@ import { createFileDropHandler } from "./file-drop.ts";
 import { createTemplates } from "./templates.ts";
 import { createSubmitter } from "./submit.ts";
 import { createAgentMessaging } from "./agent-messaging.ts";
+import { createAgentProfiles } from "./agent-profiles.ts";
 import { createFileLinks } from "./file-links.ts";
 import { createRemoteBridge } from "./remote-bridge.ts";
 import { createSessionDialogs } from "./session-dialogs.ts";
@@ -62,6 +63,11 @@ import {
   type Status,
   codexHooksFit,
   turnsObservable,
+  agentProfile,
+  agentToolsPossible,
+  agentToolsState,
+  type AgentProfile,
+  type AgentProvider,
 } from "./model.ts";
 import { errorText, type Key, setLang, t, translateDocument } from "./i18n.ts";
 
@@ -89,6 +95,19 @@ let closingWindow = false;
 const project = (id: string) => state.projects.find((p) => p.id === id);
 const session = (id: string | undefined) => (id ? state.sessions.find((s) => s.id === id) : undefined);
 const statusOf = (id: string): Status => statuses.get(id) ?? (session(id)?.stopped ? "exited" : "sleeping");
+/** Hooks report this session (Codex also needs a project path its hook override can hold). */
+const hooksFor = (s: Session) => {
+  const p = project(s.projectId);
+  return info.hooksEnabled && (s.provider !== "codex" || (p !== undefined && codexHooksFit(info.platform, p.path)));
+};
+/** What the list says about an agent's messaging tools: a restart gives them, or they are not possible. */
+function agentTools(s: Session) {
+  const rt: LifecycleRuntime | undefined = runtimes.get(s.id);
+  return agentToolsState({
+    agent: agentProfile(state, s) !== undefined, running: rt?.running === true, tools: rt?.messagingTools === true,
+    possible: agentToolsPossible(s, { hooks: hooksFor(s), codexAgentTools: info.codexAgentTools }),
+  });
+}
 const contextLabel = (s: Session) => {
   const ctx = statsOf(s)?.contextTokens;
   return ctx ? t("app.context", { n: formatTokens(ctx) }) : "";
@@ -137,11 +156,7 @@ const submit = createSubmitter({
   statusOf,
   running: id => runtimes.get(id)?.running === true,
   typedAt: id => lastTyped.get(id) ?? 0,
-  observable: s => {
-    const p = state.projects.find(x => x.id === s.projectId);
-    const hooks = info.hooksEnabled && (s.provider !== "codex" || (p !== undefined && codexHooksFit(info.platform, p.path)));
-    return turnsObservable(s, hooks);
-  },
+  observable: s => turnsObservable(s, hooksFor(s)),
   write: (id, data) => call("pty_write", { id, data }),
 });
 
@@ -470,6 +485,16 @@ function createSession(p: Project, provider: Provider) {
   select(s.id);
 }
 
+/** A session created from a profile. Never in the background, so it can get the messaging tools. */
+function createAgent(p: Project, profile: AgentProfile, provider: AgentProvider, title: string) {
+  const s = addSession(p, provider);
+  s.background = false;
+  s.agentProfileId = profile.id;
+  s.title = title;
+  save();
+  select(s.id);
+}
+
 let addingProject = false;
 async function addProject() {
   if (addingProject) return;
@@ -756,6 +781,11 @@ const sidebar = createSidebar({
     activity: id => agentMessaging.activity(id), busy: id => agentMessaging.busy(id),
     stop: id => agentMessaging.stop(id), stopped: id => agentMessaging.stopped(id),
   },
+  agents: {
+    newAgent: p => agentProfiles.newAgent(p), library: p => agentProfiles.openLibrary(p), assign: s => agentProfiles.assignProfile(s),
+    toolsState: agentTools, role: s => agentProfile(state, s)?.role,
+    hasAgents: id => state.sessions.some(s => s.projectId === id && agentProfile(state, s) !== undefined),
+  },
 });
 function renderSidebar() { sidebar.render(); updateDockBadge(); }
 function refreshBranches(revisit: boolean | number = false, paths?: string[]) { sidebar.refreshBranches(revisit, paths); }
@@ -792,6 +822,13 @@ const agentMessaging = createAgentMessaging({
   getState: () => state, runtimes, statusOf, modal, select, save, renderSidebar, toast, announceFinished, submit,
   write: (id, data) => call("pty_write", { id, data }),
   reply: (requestId, result) => call("agent_tool_reply", { requestId, result }),
+});
+const agentProfiles = createAgentProfiles({
+  getState: () => state, modal, confirmBox, save, toast, providerIcons: PROVIDER_ICON, createAgent,
+  // Assigning or deleting a profile changes who is an agent; the broker must know at once.
+  renderSidebar: () => { renderSidebar(); agentMessaging.statusChanged(); },
+  isWindows: () => info.platform === "windows",
+  running: id => runtimes.get(id)?.running === true,
 });
 
 /** Prepne jazyk bez reštartu: statické texty, zoznam, hlavičky terminálov a vyhľadávania. */

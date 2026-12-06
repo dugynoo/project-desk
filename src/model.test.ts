@@ -7,6 +7,7 @@ import {
   copyProfile,
   deleteProfile,
   agentProfile,
+  profileUsage,
   agentToolsState,
   diffLines,
   appWheelSteps,
@@ -1540,6 +1541,20 @@ test("copyProfile dá nové id a číslo pri zhode mena; deleteProfile spraví a
   assert.equal(deleteProfile(state, "p", P1), 2);
   assert.equal(state.sessions.some(s => s.agentProfileId), false);
   assert.equal(state.projects[0].agentProfiles, undefined);
+});
+
+test("profileUsage počíta len agentov s profilom vo vlastnom projekte", () => {
+  const state = agentState();
+  assert.equal(profileUsage(state, "p", P1), 2);
+  delete state.sessions.find(s => s.id === "f")!.agentProfileId;
+  assert.equal(profileUsage(state, "p", P1), 1);
+  state.sessions.find(s => s.id === "f")!.agentProfileId = P1;
+  // A background session or a session of another project is not an agent of this profile.
+  state.sessions.find(s => s.id === "c")!.agentProfileId = P1;
+  state.sessions.find(s => s.id === "b")!.agentProfileId = P1;
+  assert.equal(profileUsage(state, "p", P1), 2);
+  assert.equal(profileUsage(state, "q", P1), 0);
+  assert.equal(profileUsage(state, "p", P2), 0);
 });
 
 test("agentToolsState hovorí, kedy treba reštart a kedy nástroje nebudú", () => {

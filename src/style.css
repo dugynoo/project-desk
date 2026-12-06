@@ -218,7 +218,7 @@ button.icon.on { color: var(--accent); }
 .notification-text { display: flex; flex-direction: column; gap: 4px; flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .notification-row time { color: var(--muted); font-size: 11px; flex-shrink: 0; }
 .notification-center .actions { flex-wrap: wrap; }
-/* SPIKE: agent messaging */
+/* Agent messaging */
 .messaging-modal { width: min(720px, 92vw); }
 .messaging-head { display: flex; align-items: center; gap: 10px; }
 .messaging-head h3 { flex: 1; margin: 0; }
@@ -241,7 +241,59 @@ button.icon.on { color: var(--accent); }
 .messaging-chip.partial, .messaging-chip.blocked { color: var(--needs); border-color: var(--needs); }
 .messaging-state { font-size: 11px; }
 .session .sub.messaging-role { margin-top: 1px; font-style: italic; }
-.messaging-role-input { width: 100%; box-sizing: border-box; margin: 4px 0 12px; }
+.session .sub.agent-tools.restart { color: var(--needs); }
+
+/* Agent profiles: the library, the profile editor, "New agent" and "Agent profile…". */
+.modal.agents-modal { width: min(560px, 92vw); }
+.modal.agents-library { width: min(640px, 92vw); }
+.agents-modal h3 { margin-bottom: 4px; }
+.agents-modal h3 + p { margin: 0; font-size: 12px; }
+.agents-modal p.note { margin: 4px 0 0; }
+.agents-modal p.agent-error { color: var(--danger); }
+.agents-modal [hidden] { display: none; }
+.agents-modal button.link { min-height: 0; padding: 0; border: 0; border-radius: 3px; background: none; color: var(--accent); font-size: 12px; text-align: left; cursor: pointer; }
+.agents-modal button.link:not(:disabled):hover { border: 0; background: none; color: #a9d8ff; }
+.agents-modal button.link.muted { color: var(--muted); }
+.agents-modal button.link.muted:not(:disabled):hover { color: var(--text); }
+.agents-modal button.small { min-height: 0; padding: 3px 10px; border-radius: 5px; background: var(--panel); font-size: 12px; }
+.agent-cards { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
+.agent-card { padding: 10px 12px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel-2); }
+.agent-card-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.agent-card-head strong { min-width: 0; overflow-wrap: anywhere; }
+.agent-meta { color: var(--muted); font-size: 11px; }
+.agent-card-actions { display: flex; gap: 6px; margin-left: auto; }
+.agent-role { margin-top: 4px; font-style: italic; color: var(--muted); overflow-wrap: anywhere; }
+.agent-links { display: flex; flex-wrap: wrap; gap: 16px; margin-top: 12px; }
+.agent-label, .agent-radios legend { display: block; margin: 12px 0 4px; padding: 0; color: var(--muted); font-size: 12px; }
+.agent-picker { padding: 4px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); }
+.agent-listbox { max-height: 30vh; overflow-y: auto; border-radius: 5px; }
+.agent-listbox:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.agent-option { display: flex; align-items: baseline; gap: 8px; padding: 6px 10px; border-radius: 5px; cursor: pointer; }
+.agent-option:hover { background: var(--panel-2); }
+.agent-option[aria-selected="true"] { background: var(--panel-2); box-shadow: inset 2px 0 0 var(--accent); }
+.agent-option > span, .agent-copy-option > span, .agent-radio > span { flex: none; max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agent-option small, .agent-radio small, .agent-copy-option small { min-width: 0; margin-left: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 11px; }
+.agent-separator { height: 1px; margin: 4px 2px; background: var(--line); }
+.agents-modal .agent-picker button.link { display: block; width: 100%; padding: 6px 10px; font-size: 13px; }
+.agent-preview { margin-top: 10px; padding: 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel-2); }
+.agent-preview-head { display: flex; align-items: baseline; gap: 8px; }
+.agent-preview-head button.link { margin-left: auto; }
+.agent-preview .agent-label { margin: 0; }
+.agent-preview .agent-role { margin: 2px 0 8px; color: var(--text); }
+.agent-rules { max-height: 24vh; margin: 4px 0 0; padding: 8px; overflow: auto; border-radius: 5px; background: var(--bg); font: 12px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+.agent-row { display: flex; flex-wrap: wrap; gap: 16px; }
+.agent-row > * { flex: 1 1 200px; min-width: 0; }
+.agent-row label { margin-top: 12px; }
+.agent-radios { min-width: 0; margin: 0; padding: 0; border: 0; }
+.agent-radio-options { display: flex; flex-wrap: wrap; gap: 14px; padding-top: 4px; }
+.modal label.agent-radio { display: flex; align-items: center; gap: 6px; min-width: 0; margin: 0; color: var(--text); font-size: 13px; cursor: pointer; }
+.modal input[type="radio"] { width: 16px; height: 16px; margin: 0; padding: 0; border: 0; background: none; flex-shrink: 0; accent-color: var(--accent); }
+.agent-assign { margin-top: 8px; }
+.agent-assign .agent-radio-options { flex-direction: column; gap: 0; }
+.modal .agent-assign label.agent-radio { padding: 6px 4px; }
+.agent-copy-list { max-height: 50vh; overflow-y: auto; }
+.agent-copy-list h4 { margin: 12px 0 4px; color: var(--muted); font-size: 12px; }
+.agents-modal button.agent-copy-option { display: flex; align-items: baseline; gap: 8px; width: 100%; margin: 4px 0; text-align: left; }
 .switch-item .row-actions { margin-left: 4px; }
 .switch-item:hover .row-actions { opacity: 1; }
 

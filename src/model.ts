@@ -645,6 +645,11 @@ export function agentProfile(state: PersistedState, s: Session): AgentProfile | 
   return state.projects.find((p) => p.id === s.projectId)?.agentProfiles?.find((x) => x.id === s.agentProfileId);
 }
 
+/** How many sessions of the project run as the profile (the library's "agents: n"). */
+export function profileUsage(state: PersistedState, projectId: string, profileId: string): number {
+  return state.sessions.filter((s) => s.projectId === projectId && agentProfile(state, s)?.id === profileId).length;
+}
+
 export function copyProfile(source: AgentProfile, into: readonly AgentProfile[], id: string): AgentProfile {
   return { ...source, id, name: numberedName((n) => profileNameTaken(into, n), source.name) };
 }
