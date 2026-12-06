@@ -88,6 +88,15 @@ export function rulesNoticeNeeded(provider: AgentProvider, instructions: string)
   return instructions.length > INSTRUCTIONS_SAFE[provider];
 }
 
+/**
+ * The most characters of rules the agent's CLI still keeps in its instructions, given its name and
+ * role. Measured from `instructionsText`: the length without rules plus the separator that rules add.
+ */
+export function rulesRoom(provider: AgentProvider, o: { title: string; role: string }): number {
+  const withRules = instructionsText({ ...o, rules: "x" }).length - 1;
+  return Math.max(0, INSTRUCTIONS_SAFE[provider] - withRules);
+}
+
 export interface SendArgs { to: string; text: string; replyTo?: string; expectsReply?: boolean }
 
 export function parseSendArgs(args: unknown): SendArgs | string {

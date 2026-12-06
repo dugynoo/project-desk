@@ -1,4 +1,5 @@
 import { el } from "./dom.ts";
+import { rulesRoom } from "./agent-messaging-rules.ts";
 import { openActionMenu } from "./session-menu.ts";
 import { t } from "./i18n.ts";
 import type { createDialogs } from "./dialogs.ts";
@@ -227,6 +228,9 @@ export function createAgentProfiles(deps: Dependencies) {
       rules.spellcheck = false;
       rules.value = profile?.rules ?? "";
       const rulesLabel = labelFor(t("agents.rules"), rules);
+      // Any profile can start a Claude agent, whatever its default provider.
+      const long = el("p", "note agent-warning", "");
+      long.setAttribute("role", "status");
       const fallback: AgentProvider = getState().settings.defaultProvider === "codex" ? "codex" : "claude";
       const provider = providerChoice(t("agents.defaultProvider"), profile?.provider ?? fallback);
       const cancel = el("button", "", t("common.cancel"));
@@ -244,6 +248,9 @@ export function createAgentProfiles(deps: Dependencies) {
         taken.hidden = !v.clash;
         name.setAttribute("aria-invalid", String(v.clash));
         ok.disabled = !v.name || !v.role || v.clash;
+        const room = rulesRoom("claude", { title: v.name ?? "", role: v.role ?? "" });
+        long.hidden = normalizeRules(rules.value).length <= room;
+        long.textContent = t("agents.rulesLong", { n: Math.floor(room / 100) * 100 });
       };
       const submit = () => {
         const v = values();
@@ -264,13 +271,14 @@ export function createAgentProfiles(deps: Dependencies) {
       };
       name.oninput = check;
       role.oninput = check;
+      rules.oninput = check;
       for (const input of [name, role]) input.onkeydown = (e) => {
         if (e.key === "Enter") { e.preventDefault(); submit(); }
       };
       ok.onclick = submit;
       box.append(el("h3", "", t(profile ? "agents.profileEdit" : "agents.profileNew", { name: p.name })), el("p", "", t("agents.profileNote")),
         nameLabel, name, taken, roleLabel, role, el("p", "note", t("agents.roleHint")),
-        rulesLabel, rules, el("p", "note", t("agents.rulesHint")), provider.fieldset, actions);
+        rulesLabel, rules, el("p", "note", t("agents.rulesHint")), long, provider.fieldset, actions);
       check();
       name.focus();
     }, () => {}, { stack: true });

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {
   agentDrivenAfterTurnStart, agentRulesText, answerStatus, awaitingReply, cancelNote, checkReply, continuesOwnTask, endsChain, formatInbox, holdReason,
   instructionsText, INSTRUCTIONS_SAFE, MAX_REPLIES, messageNotice, newMessageId, NO_TOOLS_TEXT, NOT_AGENT_TEXT, parseSendArgs, resolveTarget,
-  rulesNotice, rulesNoticeNeeded, STOP_NOTE, STOPPED_TEXT, type AgentInfo, type AgentMessage,
+  rulesNotice, rulesNoticeNeeded, rulesRoom, STOP_NOTE, STOPPED_TEXT, type AgentInfo, type AgentMessage,
 } from "./agent-messaging-rules.ts";
 import type { Session } from "./model.ts";
 
@@ -159,6 +159,22 @@ test("the rules notice is needed only past what the provider's CLI keeps", () =>
   assert.equal(rulesNoticeNeeded("codex", "x".repeat(5300)), false);
   assert.equal(rulesNoticeNeeded("codex", "x".repeat(5301)), true);
   assert.equal(rulesNoticeNeeded("claude", instructionsText(own)), false, "a short profile");
+});
+
+test("rulesRoom fits the instructions exactly", () => {
+  const o = { title: "Implementer", role: "Writes code" };
+  for (const provider of ["claude", "codex"] as const) {
+    const room = rulesRoom(provider, o);
+    const fits = instructionsText({ ...o, rules: "x".repeat(room) });
+    assert.equal(fits.length, INSTRUCTIONS_SAFE[provider]);
+    assert.equal(rulesNoticeNeeded(provider, fits), false);
+    assert.equal(rulesNoticeNeeded(provider, instructionsText({ ...o, rules: "x".repeat(room + 1) })), true);
+  }
+  const long = { title: "T".repeat(80), role: "r".repeat(200) };
+  const room = rulesRoom("claude", long);
+  assert.ok(room >= 0 && room < rulesRoom("claude", o));
+  assert.equal(instructionsText({ ...long, rules: "x".repeat(room) }).length, INSTRUCTIONS_SAFE.claude);
+  assert.equal(rulesRoom("claude", { title: "T".repeat(80), role: "r".repeat(5000) }), 0);
 });
 
 test("the rules notice carries only the agent's name, shortened like a message notice", () => {

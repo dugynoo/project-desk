@@ -252,6 +252,7 @@ button.icon.on { color: var(--accent); }
 .agents-modal h3 + p { margin: 0; font-size: 12px; }
 .agents-modal p.note { margin: 4px 0 0; }
 .agents-modal p.agent-error { color: var(--danger); }
+.agents-modal p.agent-warning { color: var(--needs); }
 .agents-modal [hidden] { display: none; }
 .agents-modal button.link { min-height: 0; padding: 0; border: 0; border-radius: 3px; background: none; color: var(--accent); font-size: 12px; text-align: left; cursor: pointer; }
 .agents-modal button.link:not(:disabled):hover { border: 0; background: none; color: #a9d8ff; }
