@@ -23,7 +23,7 @@ pub const CODEX_RELAY_ARG: &str = "--project-desk-codex-hook";
 pub const CODEX_HOOKS_ENV: &str = "PROJECT_DESK_CODEX_HOOKS";
 /// Codex executable from the launch command, probed for its version around the run.
 pub const CODEX_PROGRAM_ENV: &str = "PROJECT_DESK_CODEX";
-/// SPIKE: per-session Claude `--mcp-config` file and Codex `-c` override for agent messaging.
+/// Per-session Claude `--mcp-config` file and Codex `-c` override for agent messaging.
 pub const MCP_CONFIG_ENV: &str = "PROJECT_DESK_MCP_CONFIG";
 pub const CODEX_MCP_ENV: &str = "PROJECT_DESK_CODEX_MCP";
 
@@ -50,9 +50,16 @@ pub struct HookServer {
     pub executable: PathBuf,
     /// `{port, token}` for helpers started outside the session environment.
     pub endpoint_path: PathBuf,
+    /// Per-session Claude MCP config files (`<hook dir>/mcp`), written only for agent sessions.
+    pub mcp_dir: PathBuf,
 }
 
-/// SPIKE: an agent's tool call, answered by the frontend through `agent_tool_reply`.
+/// Name of Project Desk's own MCP server in the agent's configuration.
+pub const MCP_SERVER: &str = "project-desk";
+/// Codex asks before every MCP tool call unless the server pre-approves them (verified on codex-cli 0.174.0).
+const CODEX_APPROVAL: &str = "default_tools_approval_mode='approve'";
+
+/// An agent's tool call, answered by the frontend through `agent_tool_reply`.
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentToolRequest {
@@ -70,7 +77,7 @@ fn pending() -> std::sync::MutexGuard<'static, HashMap<String, mpsc::Sender<Valu
 
 fn agent_tool(app: &AppHandle, from: String, body: &str) -> Value {
     let v: Value = serde_json::from_str(body).unwrap_or_default();
-    let Some(tool) = v["tool"].as_str().filter(|t| matches!(*t, "list_sessions" | "send_message" | "read_messages")) else {
+    let Some(tool) = v["tool"].as_str().filter(|t| known_agent_tool(t)) else {
         return json!({"ok": false, "text": "Unknown tool."});
     };
     let request_id = uuid::Uuid::new_v4().to_string();
@@ -88,18 +95,64 @@ pub fn agent_tool_reply(request_id: &str, result: Value) {
     if let Some(tx) = pending().remove(request_id) { let _ = tx.send(result); }
 }
 
-/// SPIKE: Claude `--mcp-config` content starting Desk's own MCP mode for one session.
-pub fn mcp_claude_config(executable: &Path, endpoint: &Path, session: &str) -> Value {
-    json!({"mcpServers": {"desk": {"type": "stdio", "command": executable,
-        "args": [crate::agent_mcp::ARG, endpoint, session]}}})
+/// Tools the agent-facing MCP server may forward to the frontend.
+fn known_agent_tool(name: &str) -> bool {
+    matches!(name, "list_sessions" | "send_message" | "read_messages" | "instructions")
 }
 
-/// SPIKE: Codex `-c` override adding the same server. TOML literal strings, like the hook
+/// Empties the per-session MCP config directory (stale files of sessions from a previous run).
+pub fn reset_mcp_dir(dir: &Path) -> std::io::Result<()> {
+    match std::fs::remove_dir_all(dir) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    std::fs::create_dir_all(dir)
+}
+
+fn mcp_config_path(dir: &Path, session: &str) -> Option<PathBuf> {
+    uuid::Uuid::parse_str(session).ok().map(|_| dir.join(format!("{session}.json")))
+}
+
+/// Writes the Claude `--mcp-config` file starting Desk's own MCP mode for one session.
+/// Refuses anything but a UUID, so the session id can never act as a path.
+pub fn write_mcp_config(dir: &Path, executable: &Path, endpoint: &Path, session: &str) -> Result<PathBuf, String> {
+    let path = mcp_config_path(dir, session).ok_or("invalid session id")?;
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let body = json!({"mcpServers": {MCP_SERVER: {"type": "stdio", "command": executable,
+        "args": [crate::agent_mcp::ARG, endpoint, session]}}}).to_string();
+    crate::fsutil::atomic_write(&path, body.as_bytes(), false).map_err(|e| e.to_string())?;
+    Ok(path)
+}
+
+/// Removes a session's MCP config; a missing file or non-UUID id is ignored.
+pub fn remove_mcp_config(dir: &Path, session: &str) {
+    if let Some(path) = mcp_config_path(dir, session) { let _ = std::fs::remove_file(path); }
+}
+
+/// Codex's `-c` override can only carry paths without `'` (TOML literal strings).
+pub fn codex_mcp_supported(executable: &Path, endpoint: &Path) -> bool {
+    !executable.to_string_lossy().contains('\'') && !endpoint.to_string_lossy().contains('\'')
+}
+
+/// Codex `-c` override adding the same server. TOML literal strings, like the hook
 /// override, survive Windows PowerShell 5.1; paths containing `'` are not supported.
 pub fn mcp_codex_override(executable: &Path, endpoint: &Path, session: &str) -> Option<String> {
+    if !codex_mcp_supported(executable, endpoint) || uuid::Uuid::parse_str(session).is_err() { return None; }
     let (exe, endpoint) = (executable.to_string_lossy(), endpoint.to_string_lossy());
-    if exe.contains('\'') || endpoint.contains('\'') || uuid::Uuid::parse_str(session).is_err() { return None; }
-    Some(format!("mcp_servers.desk={{command='{exe}',args=['{}','{endpoint}','{session}']}}", crate::agent_mcp::ARG))
+    Some(format!("mcp_servers.{MCP_SERVER}={{command='{exe}',args=['{}','{endpoint}','{session}'],{CODEX_APPROVAL}}}", crate::agent_mcp::ARG))
+}
+
+enum Route { Agent(String), Hook, BadRequest, Forbidden }
+
+fn route(authorized: bool, url: &str, post: bool, session: Option<&str>) -> Route {
+    if !authorized { return Route::Forbidden; }
+    if url != "/agent" { return Route::Hook; }
+    if !post { return Route::Forbidden; }
+    match session.filter(|s| uuid::Uuid::parse_str(s).is_ok()) {
+        Some(s) => Route::Agent(s.to_owned()),
+        None => Route::BadRequest,
+    }
 }
 
 /// Z tela hooku vytiahne len to, čo potrebujeme na stav relácie.
@@ -215,17 +268,26 @@ pub fn start(app: AppHandle, dir: &Path) -> Result<HookServer, String> {
     let body = json!({"port": port, "token": token}).to_string();
     crate::fsutil::atomic_write(&endpoint, body.as_bytes(), true).map_err(|e| e.to_string())?;
 
+    let mcp_dir = dir.join("mcp");
+    if let Err(e) = reset_mcp_dir(&mcp_dir) { eprintln!("MCP config directory was not reset: {e}"); }
+
     let expected = token.clone();
     thread::spawn(move || {
         for mut req in server.incoming_requests() {
             let authorized = header(&req, "X-Project-Desk-Token")
                 .is_some_and(|t| crate::remote::protocol::tokens_equal(t, &expected));
             let session = header(&req, "X-Project-Desk-Session").map(str::to_owned);
-            if authorized && req.url() == "/agent" && *req.method() == tiny_http::Method::Post {
-                let Some(from) = session.filter(|s| uuid::Uuid::parse_str(s).is_ok()) else {
-                    let _ = req.respond(tiny_http::Response::empty(400));
-                    continue;
-                };
+            let post = *req.method() == tiny_http::Method::Post;
+            let routed = route(authorized, req.url(), post, session.as_deref());
+            if matches!(routed, Route::Forbidden) {
+                let _ = req.respond(tiny_http::Response::empty(403));
+                continue;
+            }
+            if matches!(routed, Route::BadRequest) {
+                let _ = req.respond(tiny_http::Response::empty(400));
+                continue;
+            }
+            if let Route::Agent(from) = routed {
                 let mut body = String::new();
                 let _ = req.as_reader().take(MAX_BODY).read_to_string(&mut body);
                 let app = app.clone();
@@ -236,7 +298,7 @@ pub fn start(app: AppHandle, dir: &Path) -> Result<HookServer, String> {
                 });
                 continue;
             }
-            if !authorized || req.url() != "/hook" || *req.method() != tiny_http::Method::Post {
+            if req.url() != "/hook" || !post {
                 let _ = req.respond(tiny_http::Response::empty(403));
                 continue;
             }
@@ -249,7 +311,7 @@ pub fn start(app: AppHandle, dir: &Path) -> Result<HookServer, String> {
         }
     });
 
-    Ok(HookServer { token, settings_path, port, executable, endpoint_path: endpoint })
+    Ok(HookServer { token, settings_path, port, executable, endpoint_path: endpoint, mcp_dir })
 }
 
 #[cfg(test)]
@@ -296,5 +358,58 @@ mod tests {
         assert_eq!(start["type"], "command");
         assert_eq!(start["command"], "/test path/desk");
         assert_eq!(start["args"], json!([RELAY_ARG]));
+    }
+
+    const S: &str = "11111111-1111-4111-8111-111111111111";
+
+    #[test]
+    fn mcp_config_is_written_only_for_uuid_sessions() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = write_mcp_config(dir.path(), Path::new("/app/desk"), Path::new("/h/endpoint.json"), S).unwrap();
+        let v: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(v["mcpServers"]["project-desk"]["args"], json!([crate::agent_mcp::ARG, "/h/endpoint.json", S]));
+        assert!(write_mcp_config(dir.path(), Path::new("/a"), Path::new("/e"), "../x").is_err());
+        remove_mcp_config(dir.path(), "../x");
+        remove_mcp_config(dir.path(), S);
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn reset_mcp_dir_removes_stale_configs_and_allows_new_ones() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("mcp");
+        std::fs::create_dir_all(&dir).unwrap();
+        let stale = dir.join(format!("{S}.json"));
+        std::fs::write(&stale, "{}").unwrap();
+        reset_mcp_dir(&dir).unwrap();
+        assert!(!stale.exists());
+        assert!(dir.is_dir());
+        let path = write_mcp_config(&dir, Path::new("/app/desk"), Path::new("/h/e.json"), S).unwrap();
+        assert!(path.exists());
+        // A missing directory is created too.
+        reset_mcp_dir(&root.path().join("other")).unwrap();
+        assert!(root.path().join("other").is_dir());
+    }
+
+    #[test]
+    fn codex_override_uses_literal_strings_and_rejects_quotes() {
+        let o = mcp_codex_override(Path::new("C:/app/desk.exe"), Path::new("C:/h/e.json"), S).unwrap();
+        assert!(o.starts_with("mcp_servers.project-desk={command='C:/app/desk.exe',args=["));
+        assert!(o.ends_with(",default_tools_approval_mode='approve'}"));
+        assert!(mcp_codex_override(Path::new("C:/it's/desk.exe"), Path::new("C:/h/e.json"), S).is_none());
+        assert!(mcp_codex_override(Path::new("C:/a.exe"), Path::new("C:/h/e.json"), "nie-uuid").is_none());
+        assert!(!codex_mcp_supported(Path::new("C:/it's/desk.exe"), Path::new("C:/h/e.json")));
+        assert!(codex_mcp_supported(Path::new("C:/a.exe"), Path::new("C:/h/e.json")));
+    }
+
+    #[test]
+    fn agent_route_needs_token_post_and_uuid_session() {
+        assert!(matches!(route(true, "/agent", true, Some(S)), Route::Agent(s) if s == S));
+        assert!(matches!(route(true, "/agent", true, None), Route::BadRequest));
+        assert!(matches!(route(true, "/agent", true, Some("x")), Route::BadRequest));
+        assert!(matches!(route(false, "/agent", true, Some(S)), Route::Forbidden));
+        assert!(matches!(route(true, "/hook", true, Some(S)), Route::Hook));
+        assert!(matches!(route(true, "/agent", false, Some(S)), Route::Forbidden));
+        assert!(known_agent_tool("instructions") && !known_agent_tool("rm"));
     }
 }

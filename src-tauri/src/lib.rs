@@ -55,6 +55,8 @@ struct AppInfo {
     /// Aktualizácie hľadá len vydaná verzia, dev build (`tauri.dev.json`) nie.
     updates: bool,
     automatic_updates: bool,
+    /// Codex can get the agent MCP server per launch (no `'` in the executable or endpoint path).
+    codex_agent_tools: bool,
 }
 
 #[derive(Deserialize)]
@@ -71,6 +73,8 @@ struct SpawnArgs {
     shell: Option<String>,
     cols: u16,
     rows: u16,
+    #[serde(default)]
+    agent: bool,
 }
 
 #[tauri::command]
@@ -82,6 +86,7 @@ fn app_info(app: tauri::AppHandle, state: State<'_, AppState>) -> AppInfo {
         updates: !cfg!(debug_assertions)
             && !app.config().identifier.ends_with(".dev"),
         automatic_updates: updates::automatic_updates(),
+        codex_agent_tools: state.hooks.as_ref().is_some_and(|h| hooks::codex_mcp_supported(&h.executable, &h.endpoint_path)),
     }
 }
 
@@ -146,17 +151,12 @@ async fn pty_spawn(
         env.push((hooks::PORT_ENV.to_owned(), h.port.to_string()));
         env.push((hooks::SETTINGS_ENV.to_owned(), h.settings_path.to_string_lossy().into_owned()));
         env.push((hooks::CODEX_HOOKS_ENV.to_owned(), hooks::codex_hooks_override(&h.executable, Path::new(&args.cwd))));
-        // SPIKE: agent messaging tools; the frontend adds the launch flag only when the project opts in.
-        if uuid::Uuid::parse_str(&args.id).is_ok() {
+        // Agent messaging tools only for sessions the frontend marks as agent sessions.
+        if args.agent && uuid::Uuid::parse_str(&args.id).is_ok() {
             match args.provider.as_deref() {
-                Some("claude") => {
-                    let dir = h.settings_path.parent().map(|d| d.join("mcp")).ok_or_else(|| error::internal("missing hook directory"))?;
-                    std::fs::create_dir_all(&dir).map_err(error::internal)?;
-                    let path = dir.join(format!("{}.json", args.id));
-                    let body = hooks::mcp_claude_config(&h.executable, &h.endpoint_path, &args.id).to_string();
-                    fsutil::atomic_write(&path, body.as_bytes(), false).map_err(error::internal)?;
+                Some("claude") => if let Ok(path) = hooks::write_mcp_config(&h.mcp_dir, &h.executable, &h.endpoint_path, &args.id) {
                     env.push((hooks::MCP_CONFIG_ENV.to_owned(), path.to_string_lossy().into_owned()));
-                }
+                },
                 Some("codex") => if let Some(value) = hooks::mcp_codex_override(&h.executable, &h.endpoint_path, &args.id) {
                     env.push((hooks::CODEX_MCP_ENV.to_owned(), value));
                 },
@@ -352,6 +352,7 @@ async fn pty_kill(state: State<'_, AppState>, id: String) -> Result<(), String> 
     let dir = state.state_file.parent().ok_or_else(|| error::internal("missing state directory"))?.to_owned();
     let owned_id = id.clone();
     tauri::async_runtime::spawn_blocking(move || background::stop(&dir, &owned_id)).await.map_err(error::internal)??;
+    if let Some(h) = &state.hooks { hooks::remove_mcp_config(&h.mcp_dir, &id); }
     state.pty.kill(&id)
 }
 
