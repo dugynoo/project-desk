@@ -802,17 +802,16 @@ function* inputKeys(data: string): Generator<InputKey> {
  * no draft. Terminal reports (focus, mouse, replies) and Esc change nothing.
  * `mode`: what the agent is doing. `idle`: Ctrl+C clears the input. `turn`: Ctrl+C only interrupts
  * the turn and the text stays. `dialog` (it asks the user, or runs a tool the user approved): the
- * input may be the dialog's or the prompt's, so only what adds to the draft counts; Backspace, Enter
- * and Ctrl+C never lower or clear it.
+ * input may be the dialog's or the prompt's, so Backspace and Ctrl+C never lower or clear the draft;
+ * Enter on a draft makes it unknown as elsewhere (it may accept a completion that lengthens it).
  */
 export function draftAfterInput(length: number, data: string, mode: "idle" | "turn" | "dialog" = "idle"): number {
   let n = length;
   for (const key of inputKeys(data)) {
     if (key.kind === "add") n += key.n;
-    else if (key.kind === "edit") { if (n > 0) n = Infinity; }
+    else if (key.kind === "edit" || key.kind === "enter") { if (n > 0) n = Infinity; }
     else if (mode === "dialog") continue;
     else if (key.kind === "delete") n = Math.max(0, n - 1);
-    else if (key.kind === "enter") { if (n > 0) n = Infinity; }
     else if (key.kind === "interrupt") { if (n > 0) n = mode === "turn" ? Infinity : 0; }
   }
   return n;

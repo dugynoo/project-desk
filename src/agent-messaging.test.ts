@@ -367,7 +367,23 @@ test("a draft edited with arrows keeps the notice held", async () => {
   assert.deepEqual(submits.map(s => s.id), ["b"], "Ctrl+C cleared the input");
 });
 
-test("text typed while Claude runs an approved tool counts; Backspace and Enter there do not lower it", async () => {
+test("an Enter that accepts a completion during needs-you makes the draft unknown", async () => {
+  const { m, state, status, submits, advance } = harness();
+  trackCodex(state);
+  status.b = "needs-you";
+  assert.match((await m.request(send("a", "b"))).text, /approval/);
+  // "fix @mod" + Enter may become "fix @src/model.ts ": longer than counted.
+  m.terminalInput("b", "fix");
+  m.terminalInput("b", "\r");
+  status.b = "done";
+  m.terminalInput("b", "\x7f\x7f\x7f");
+  advance(TYPING_QUIET_MS + 1);
+  m.statusChanged();
+  assert.equal(submits.length, 0, "Backspace may not have deleted it all");
+  assert.equal(m.activity("b")?.kind, "held");
+});
+
+test("text typed while Claude runs an approved tool counts; Backspace and Ctrl+C there do not lower it", async () => {
   const { m, state, status, submits, advance } = harness();
   trackCodex(state);
   // Claude stays needs-you until the approved tool finishes, and its prompt takes a follow-up meanwhile.
@@ -375,7 +391,7 @@ test("text typed while Claude runs an approved tool counts; Backspace and Enter 
   assert.match((await m.request(send("a", "b"))).text, /approval/);
   m.terminalInput("b", "abc");
   m.terminalInput("b", "\x7f\x7f\x7f");
-  m.terminalInput("b", "\r");
+  m.terminalInput("b", "\x03");
   status.b = "working";
   m.statusChanged();
   status.b = "done";

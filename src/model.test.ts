@@ -665,7 +665,8 @@ test("draft length follows typing, deleting and sending, and gives up on cursor 
   // While the agent waits on a dialog or runs an approved tool: text counts, keys that lower or clear it do not.
   assert.equal(draftAfterInput(0, "abc", "dialog"), 3);
   assert.equal(draftAfterInput(3, "\x7f\x7f\x7f", "dialog"), 3, "Backspace may answer the dialog");
-  assert.equal(draftAfterInput(3, "\r", "dialog"), 3, "Enter answers the dialog");
+  assert.equal(draftAfterInput(3, "\r", "dialog"), Infinity, "Enter may accept a completion and lengthen the prompt");
+  assert.equal(draftAfterInput(0, "\r", "dialog"), 0, "Enter that answers the dialog over an empty prompt");
   assert.equal(draftAfterInput(3, "\x03", "dialog"), 3);
   assert.equal(draftAfterInput(0, "\x1b[200~hi\x1b[201~\x1b\r", "dialog"), 3);
   assert.equal(draftAfterInput(2, "\x1b[D", "dialog"), Infinity);

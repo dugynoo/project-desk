@@ -597,7 +597,7 @@ export function createAgentMessaging(deps: Dependencies) {
       if (isTypedInput(data)) typed(sessionId);
       const status = deps.statusOf(sessionId);
       // A key may answer a dialog over the draft; Claude also stays needs-you while an approved tool
-      // runs, and its prompt takes a follow-up meanwhile. So there, only what adds to the draft counts.
+      // runs, and its prompt takes a follow-up meanwhile. So there, no key lowers or clears the draft.
       const mode = status === "needs-you" ? "dialog" : status === "working" || status === "background-task" ? "turn" : "idle";
       const before = draft.get(sessionId) ?? 0;
       const after = draftAfterInput(before, data, mode);
