@@ -371,3 +371,25 @@ test("a finish while only a new request waits to be typed still notifies", async
   status.a = "done";
   assert.equal(m.quietFinish("a", "done"), false, "the turn that request starts is not a's task");
 });
+
+test("an agent whose CLI exited is not running: nothing is typed into its shell", async () => {
+  const { m, status, submits, advance } = harness();
+  status.a = "agent-exited";
+  const refused = await m.request(send("b", "a"));
+  assert.equal(refused.ok, false);
+  assert.match(refused.text, /not running/);
+  assert.equal(submits.length, 0);
+  assert.equal(m.log("p").length, 0);
+  const listed = JSON.parse((await m.request(req("b", "list_sessions"))).text) as { sessions: { id: string; running: boolean }[] };
+  assert.equal(listed.sessions.find(s => s.id === "a")?.running, false);
+  assert.equal(listed.sessions.find(s => s.id === "b")?.running, true);
+  // A notice held while the agent worked is not typed once only its shell is left.
+  status.a = "working";
+  assert.match((await m.request(send("b", "a"))).text, /waits/);
+  status.a = "agent-exited";
+  m.statusChanged();
+  advance(10_000);
+  assert.equal(submits.length, 0);
+  // The exited agent cannot answer, so its sender's finish is not held.
+  assert.equal(m.quietFinish("b", "done"), false);
+});

@@ -89,6 +89,11 @@ export function createAgentMessaging(deps: Dependencies) {
   const sessionById = (id: string) => deps.getState().sessions.find(s => s.id === id);
   /** An agent is a session with a profile of its own project; nothing else gets notices or tools. */
   const isAgent = (s: Session | undefined): s is Session => s !== undefined && agentProfile(deps.getState(), s) !== undefined;
+  /**
+   * The agent's CLI runs. After a Claude agent exits only its shell is left, and a notice would be
+   * typed into the shell; Codex reports no exit, so an exited Codex still counts as running.
+   */
+  const running = (id: string) => deps.runtimes.get(id)?.running === true && deps.statusOf(id) !== "agent-exited";
 
   function cancel(messages: readonly AgentMessage[]) {
     for (const m of messages) if (!m.read) { m.read = true; m.cancelled = true; }
@@ -105,7 +110,7 @@ export function createAgentMessaging(deps: Dependencies) {
   }
 
   function mayAnswer(targetId: string, at: number): boolean {
-    if (deps.runtimes.get(targetId)?.running !== true) return false;
+    if (!running(targetId)) return false;
     if (pending.has(targetId) || delivering.has(targetId) || ACTIVE.has(deps.statusOf(targetId))) return true;
     const d = deliveries.get(targetId);
     return d !== undefined && at - d.at < DELIVERY_GRACE_MS;
@@ -175,9 +180,9 @@ export function createAgentMessaging(deps: Dependencies) {
     for (const id of [...pending.keys()]) {
       const target = sessionById(id);
       if (!isAgent(target)) { pending.delete(id); continue; }
-      const rt = deps.runtimes.get(id);
-      if (rt?.running !== true) continue;
-      if (rt.messagingTools !== true) {
+      // Held until it runs again (restarted, or `/clear` ending and restarting the agent).
+      if (!running(id)) continue;
+      if (deps.runtimes.get(id)?.messagingTools !== true) {
         // Restarted without the tools: it could not read them.
         pending.delete(id);
         cancel(log.filter(m => m.toId === id));
@@ -233,10 +238,9 @@ export function createAgentMessaging(deps: Dependencies) {
         project: p.name,
         you: from.id,
         sessions: agents.map(({ s, profile }) => {
-          const rt = deps.runtimes.get(s.id);
           return {
             id: s.id, name: s.title, provider: s.provider, profile: profile.name, role: profile.role, status: deps.statusOf(s.id),
-            running: rt?.running === true, messages: rt?.messagingTools === true, ...(s.id === from.id ? { you: true } : {}),
+            running: running(s.id), messages: deps.runtimes.get(s.id)?.messagingTools === true, ...(s.id === from.id ? { you: true } : {}),
           };
         }),
       }, null, 2));
@@ -259,9 +263,8 @@ export function createAgentMessaging(deps: Dependencies) {
     if (log.filter(m => m.projectId === p.id && m.at > at - RATE_WINDOW_MS).length >= RATE_COUNT) {
       return fail(`Message limit reached (${RATE_COUNT} per 10 minutes in this project). Stop and report to the user.`);
     }
-    const rt = deps.runtimes.get(target.id);
-    if (rt?.running !== true) return fail(`"${target.title}" is not running. Ask the user to start it.`);
-    if (rt.messagingTools !== true) return fail(NO_TOOLS_TEXT(target.title));
+    if (!running(target.id)) return fail(`"${target.title}" is not running. Ask the user to start it.`);
+    if (deps.runtimes.get(target.id)?.messagingTools !== true) return fail(NO_TOOLS_TEXT(target.title));
     // In the inbox before the notice, so an agent that reacts at once finds it.
     const message: AgentMessage = {
       id: newMessageId(log), projectId: p.id, fromId: from.id, toId: target.id, text: args.text, at, expectsReply,
