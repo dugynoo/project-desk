@@ -54,6 +54,10 @@ import {
   orderedProjects,
   relativePath,
   pasteSequence,
+  shouldRetrySubmit,
+  submitDelayMs,
+  SUBMIT_RETRY_DELAYS_MS,
+  turnsObservable,
   copiedText,
   templatesFor,
   searchTemplates,
@@ -611,6 +615,38 @@ test("template search matches name or text without case and keeps all for a blan
 test("vloženie šablóny je jeden paste a nedá sa z neho utiecť", () => {
   assert.equal(pasteSequence("a\nb"), "\x1b[200~a\rb\x1b[201~");
   assert.equal(pasteSequence("x\x1b[201~; calc"), "\x1b[200~x; calc\x1b[201~");
+});
+
+test("Enter po vloženom texte čaká dlhšie pri agentoch, ktorí text čítajú pomaly", () => {
+  assert.equal(submitDelayMs("claude", "x".repeat(5000)), 150);
+  assert.equal(submitDelayMs("shell", "ls"), 150);
+  assert.equal(submitDelayMs("codex", "x".repeat(100)), 600);
+  assert.equal(submitDelayMs("antigravity", "x".repeat(10_000)), 3000);
+  assert.ok(SUBMIT_RETRY_DELAYS_MS.length > 0);
+});
+
+test("Enter sa zopakuje, len kým pomalý agent nezačal ťah a nikto nepísal", () => {
+  const idle = { status: "untracked" as const, agentSessionId: "a" };
+  const ok = { typed: false, observable: true };
+  assert.equal(shouldRetrySubmit("codex", idle, idle, ok), true);
+  assert.equal(shouldRetrySubmit("claude", idle, idle, ok), false, "Claude prečíta paste naraz");
+  assert.equal(shouldRetrySubmit("codex", idle, { ...idle, status: "working" }, ok), false, "ťah začal");
+  assert.equal(shouldRetrySubmit("codex", idle, { ...idle, status: "needs-you" }, ok), false, "Enter by potvrdil otázku");
+  assert.equal(shouldRetrySubmit("codex", { status: "starting" }, { status: "starting", agentSessionId: "a" }, ok), false,
+    "hook nového Codexu oznámil konverzáciu: prvý prompt začal");
+  assert.equal(shouldRetrySubmit("codex", { ...idle, status: "working" }, { ...idle, status: "done" }, ok), false,
+    "pracujúci agent text len zaradil, odoslanie sa rozpoznať nedá");
+  assert.equal(shouldRetrySubmit("codex", idle, idle, { ...ok, typed: true }), false, "Enter by odoslal rozpísaný text");
+  assert.equal(shouldRetrySubmit("codex", idle, idle, { ...ok, observable: false }), false, "bez sledovania stavu naslepo nie");
+});
+
+test("začiatok ťahu Desk vidí cez hooky alebo známy session súbor Codexu", () => {
+  const id = "11111111-1111-4111-8111-111111111111";
+  assert.equal(turnsObservable({ provider: "codex", agentSessionId: id }, false), true);
+  assert.equal(turnsObservable({ provider: "codex" }, true), true);
+  assert.equal(turnsObservable({ provider: "codex" }, false), false);
+  assert.equal(turnsObservable({ provider: "antigravity" }, false), false);
+  assert.equal(turnsObservable({ provider: "shell" }, true), false);
 });
 
 test("kopírovanie z terminálu odstráni spoločné odsadenie a medzery na konci, štruktúru nechá", () => {

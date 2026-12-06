@@ -794,6 +794,45 @@ export function pasteSequence(text: string): string {
   return `\x1b[200~${clean}\x1b[201~`;
 }
 
+/**
+ * Codex (and AGY) on Windows receives a paste as a stream of key presses; an Enter that arrives
+ * before it has read them all becomes a newline instead of sending the prompt.
+ */
+const SLOW_PASTE: ReadonlySet<Provider> = new Set(["codex", "antigravity"]);
+
+/** Delay between pasted text and Enter. Codex on Windows needed more than 150 ms for 122 characters and more than 400 ms for 335. */
+export function submitDelayMs(provider: Provider, text: string): number {
+  return SLOW_PASTE.has(provider) ? Math.min(500 + text.length, 3000) : 150;
+}
+
+/** Whether Desk sees the agent start a turn: Codex by its SessionStart hook or a known session file, AGY by hooks. */
+export function turnsObservable(s: Pick<Session, "provider" | "agentSessionId">, hooks: boolean): boolean {
+  if (s.provider === "codex") return isUuid(s.agentSessionId) || hooks;
+  return s.provider !== "shell" && hooks;
+}
+
+/** Further Enters while the agent has not started a turn (Codex had not read 3,370 characters after 4 s). It ignores an Enter on an empty prompt. */
+export const SUBMIT_RETRY_DELAYS_MS: readonly number[] = [2500, 5000, 10_000];
+
+const TURN_STATUSES: ReadonlySet<Status> = new Set(["working", "needs-you", "background-task"]);
+
+/**
+ * Press Enter again? Only for a slow-paste agent whose turn Desk can observe, while no turn has
+ * started and nobody typed in the terminal. A new Codex reports its conversation as the first
+ * prompt starts. An agent that was already working only queues the text, so its submit cannot
+ * be told apart and Enter is not repeated; it could also confirm a question there.
+ */
+export function shouldRetrySubmit(
+  provider: Provider,
+  before: { status: Status; agentSessionId?: string },
+  now: { status: Status; agentSessionId?: string },
+  o: { typed: boolean; observable: boolean },
+): boolean {
+  if (!SLOW_PASTE.has(provider) || o.typed || !o.observable) return false;
+  if (TURN_STATUSES.has(before.status) || TURN_STATUSES.has(now.status)) return false;
+  return now.agentSessionId === before.agentSessionId;
+}
+
 /** Text z terminálu na skopírovanie: bez medzier na konci riadkov a bez spoločného odsadenia.
  * `startColumn` je stĺpec, kde výber začína; prvý riadok sa počíta, akoby mal pred sebou toľko medzier.
  * S `columns` spojí riadky, ktoré agent zalomil len preto, že ďalšie slovo by sa do šírky terminálu nezmestilo.

@@ -158,7 +158,7 @@ Antigravity's `SessionStart` fires before the first model invocation, so opening
 Status support follows the [documented hooks](https://www.antigravity.google/docs/hooks). A Stop event with background work still active does not mark the session done. Token counts and automatic permission prompts are currently unavailable. An isolated Linux container check with AGY 1.4.7 confirmed that the actual Desk installer creates a plugin recognized as enabled by `agy plugin list --json`, passes `agy plugin validate --strict --json` without findings, and preserves an AGY-disabled plugin on repeated installation. All five installer/migration tests also passed in that container. No separate plugin registration was needed. An actual conversation stopped at authentication, so live hook delivery from an authenticated AGY session remains unverified; automated relay tests cover the documented metadata payloads and local transport.
 
 ### Prompt templates
-Press **✦** or **Ctrl+Shift+T**. Templates can be shared by all projects or belong to one project. A template is pasted into the active session as a single bracketed paste and can optionally be sent right away.
+Press **✦** or **Ctrl+Shift+T**. Templates can be shared by all projects or belong to one project. A template is pasted into the active session as a single bracketed paste and can optionally be sent right away. Codex and Antigravity on Windows read a paste as key presses and turn an early Enter into a new line, so Desk waits longer before Enter and presses it again while the agent has not started (only when Desk can see its status and you have not typed in the meantime); messages from the phone are sent the same way.
 
 ### Command palette and keyboard shortcuts
 

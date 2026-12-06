@@ -18,6 +18,8 @@ export type ClientMsg =
   | { type: "subscribe"; id: string; cols: number; rows: number }
   | { type: "unsubscribe"; id: string }
   | { type: "input"; id: string; data: string }
+  /** Text sent as a prompt; the desktop pastes it and presses Enter until the agent starts (`typed`: as keystrokes). */
+  | { type: "submit"; id: string; text: string; typed?: boolean }
   | { type: "resize"; id: string; cols: number; rows: number }
   | { type: "pause"; id: string }
   | { type: "start"; id: string }

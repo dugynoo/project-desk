@@ -22,6 +22,8 @@ interface Dependencies {
   save(): void;
   renderSidebar(): void;
   toast(message: string): void;
+  /** Paste and send as a prompt (`submit.ts`). */
+  submit(id: string, text: string, typed: boolean): Promise<void>;
 }
 
 /** Remote access from a phone: state snapshots, sessions the phone has open and its actions. */
@@ -151,6 +153,11 @@ export function createRemoteBridge(deps: Dependencies) {
       deps.renderSidebar();
       deps.renderPaneHeads();
       publish();
+    });
+    // Text from the phone's field is sent here: only the desktop knows when the agent started its turn.
+    await on("remote-submit", payload => {
+      if (!runtimes.get(payload.id)?.running) return;
+      void deps.submit(payload.id, payload.text, payload.typed).catch((e: unknown) => toast(errorText(e)));
     });
     // Mobil zavrel terminál (napr. prepol na chat): desktop si veľkosť vezme hneď.
     await on("remote-size-released", payload => {

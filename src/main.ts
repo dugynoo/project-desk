@@ -14,6 +14,7 @@ import { createSettings } from "./settings.ts";
 import type { RemoteStatus } from "./remote/protocol.ts";
 import { createFileDropHandler } from "./file-drop.ts";
 import { createTemplates } from "./templates.ts";
+import { createSubmitter } from "./submit.ts";
 import { createFileLinks } from "./file-links.ts";
 import { createRemoteBridge } from "./remote-bridge.ts";
 import { createSessionDialogs } from "./session-dialogs.ts";
@@ -58,6 +59,8 @@ import {
   interruptedAgents,
   sessionsOf,
   type Status,
+  codexHooksFit,
+  turnsObservable,
 } from "./model.ts";
 import { errorText, type Key, setLang, t, translateDocument } from "./i18n.ts";
 
@@ -126,8 +129,23 @@ function renderStatusSoon() {
   renderSoon();
 }
 
+/** When the user last typed in each terminal; a repeated Enter must not send their text. */
+const lastTyped = new Map<string, number>();
+const submit = createSubmitter({
+  session: id => state.sessions.find(s => s.id === id),
+  statusOf,
+  running: id => runtimes.get(id)?.running === true,
+  typedAt: id => lastTyped.get(id) ?? 0,
+  observable: s => {
+    const p = state.projects.find(x => x.id === s.projectId);
+    const hooks = info.hooksEnabled && (s.provider !== "codex" || (p !== undefined && codexHooksFit(info.platform, p.path)));
+    return turnsObservable(s, hooks);
+  },
+  write: (id, data) => call("pty_write", { id, data }),
+});
+
 const remote = createRemoteBridge({
-  getState: () => state, runtimes, statusOf, toast, save,
+  getState: () => state, runtimes, statusOf, toast, save, submit,
   canPause: s => canPause(s), pauseSession: (s, confirm) => pauseSession(s, confirm), start: (s, focus) => start(s, focus),
   closeSession: s => closeSession(s, false), renderPaneHeads: () => renderPaneHeads(),
   markSessionRead: id => markSessionRead(id), renderSidebar: () => renderSidebar(),
@@ -211,7 +229,7 @@ const { setupLinks, openEditor, openTextEditor, openFile, openFolder, openFolder
 const createRuntime = createTerminalFactory({
   toast,
   getState: () => state, isMac: () => info.platform === "macos", runtimes, setupLinks, isAppShortcut, handleGlobalKey,
-  isWatched, unread, renderSidebar, notify, select, onTyped: id => agentUpdates.input(id),
+  isWatched, unread, renderSidebar, notify, select, onTyped: id => { lastTyped.set(id, Date.now()); agentUpdates.input(id); },
 });
 const terminalLifecycle = createTerminalLifecycle({
   getState: () => state, getInfo: () => info, runtimes, statuses, unread, agentMonitor,
@@ -741,7 +759,7 @@ const { quickSwitch, showImport, showInfo } = createSessionDialogs({
   forgetAgent: id => agentMonitor.forget(id), pollAgents: () => void pollAgents(),
 });
 
-const { openTemplates } = createTemplates({ getState: () => state, runtimes, modal, save, toast });
+const { openTemplates } = createTemplates({ getState: () => state, runtimes, modal, save, toast, submit });
 
 /** Prepne jazyk bez reštartu: statické texty, zoznam, hlavičky terminálov a vyhľadávania. */
 function applyLanguage() {

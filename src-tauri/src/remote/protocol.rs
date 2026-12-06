@@ -11,6 +11,14 @@ pub enum ClientMsg {
     Subscribe { id: String, cols: u16, rows: u16 },
     Unsubscribe { id: String },
     Input { id: String, data: String },
+    /// Text sent as a prompt. The desktop pastes it and repeats Enter until the agent starts a turn
+    /// (Codex on Windows turns an early Enter into a newline); `typed` writes it as keystrokes.
+    Submit {
+        id: String,
+        text: String,
+        #[serde(default)]
+        typed: bool,
+    },
     Resize { id: String, cols: u16, rows: u16 },
     /// Ako ⏸ na desktope; potvrdenie pri pracujúcom agentovi rieši mobil.
     Pause { id: String },
@@ -96,6 +104,14 @@ mod tests {
     fn parses_input_message() {
         let m: ClientMsg = serde_json::from_str(r#"{"type":"input","id":"s1","data":"x"}"#).unwrap();
         assert_eq!(m, ClientMsg::Input { id: "s1".into(), data: "x".into() });
+    }
+
+    #[test]
+    fn parses_submit_message() {
+        let m: ClientMsg = serde_json::from_str(r#"{"type":"submit","id":"s1","text":"ahoj"}"#).unwrap();
+        assert_eq!(m, ClientMsg::Submit { id: "s1".into(), text: "ahoj".into(), typed: false });
+        let m: ClientMsg = serde_json::from_str(r#"{"type":"submit","id":"s1","text":"/compact","typed":true}"#).unwrap();
+        assert_eq!(m, ClientMsg::Submit { id: "s1".into(), text: "/compact".into(), typed: true });
     }
 
     #[test]

@@ -105,6 +105,7 @@ export interface Events {
   "remote-size-released": { id: string };
   "remote-create": { id: string; project: string; provider: "claude" | "codex" };
   "remote-rename": { id: string; title: string };
+  "remote-submit": { id: string; text: string; typed: boolean };
   "remote-push-subscribe": { endpoint: string; p256dh: string; auth: string };
   "remote-push-unsubscribe": { endpoint: string };
   "remote-revoked": null;

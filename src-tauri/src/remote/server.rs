@@ -57,6 +57,8 @@ pub enum RemoteEvent {
     SizeReleased { id: String },
     Action { id: String, action: SessionAction },
     Rename { id: String, title: String },
+    /// Prompt from the phone (`remote-submit`); the desktop knows when the agent starts its turn.
+    Submit { id: String, text: String, typed: bool },
     /// Mobil chce novú session (`id` je UUID od mobilu).
     Create { id: String, project: String, provider: &'static str },
     PushSubscribe { endpoint: String, p256dh: String, auth: String },
@@ -585,6 +587,21 @@ impl Conn {
                     Err(code) => self.error(&id, code).await,
                 }
             }
+            ClientMsg::Submit { id, text, typed } => {
+                if let Some(&(cols, rows)) = self.sizes.get(&id) {
+                    if let Err(code) = self.claim(&id, cols, rows) {
+                        if !self.error(&id, code).await {
+                            return false;
+                        }
+                    }
+                }
+                // An empty write only checks that the session runs, so the phone still sees the error.
+                if let Err(code) = self.s.pty.write(&id, "") {
+                    return self.error(&id, code).await;
+                }
+                (self.s.events)(RemoteEvent::Submit { id, text, typed });
+                true
+            }
             ClientMsg::Image { id, data } => {
                 if self.last_image.is_some_and(|t| t.elapsed() < IMAGE_INTERVAL) {
                     return self.error(&id, "remote.imageRateLimited".into()).await;
@@ -977,6 +994,19 @@ mod tests {
         let mut ws = connect(&h).await;
         send(&mut ws, json!({"type": "input", "id": "missing", "data": "x"})).await;
         assert_eq!(next(&mut ws).await.unwrap(), json!({"type": "error", "id": "missing", "code": "pty.notRunning"}));
+    }
+
+    #[tokio::test]
+    async fn submit_goes_to_desktop_and_reports_a_stopped_session() {
+        let mut h = harness().await;
+        let mut ws = connect(&h).await;
+        send(&mut ws, json!({"type": "submit", "id": "missing", "text": "x"})).await;
+        assert_eq!(next(&mut ws).await.unwrap(), json!({"type": "error", "id": "missing", "code": "pty.notRunning"}));
+        send(&mut ws, json!({"type": "submit", "id": "s", "text": "ahoj"})).await;
+        let is_submit = |e: &RemoteEvent| matches!(e, RemoteEvent::Submit { .. });
+        assert_eq!(event(&mut h, is_submit).await, RemoteEvent::Submit { id: "s".into(), text: "ahoj".into(), typed: false });
+        // The desktop writes the text; the server only checked the session.
+        assert!(h.pty.writes.lock().unwrap().iter().all(|(_, data)| data.is_empty()));
     }
 
     #[tokio::test]

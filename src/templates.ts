@@ -10,10 +10,12 @@ interface Dependencies {
   modal: ReturnType<typeof createDialogs>["modal"];
   save(): void;
   toast(message: string): void;
+  /** Paste and send as a prompt (`submit.ts`). */
+  submit(id: string, text: string): Promise<void>;
 }
 
 /** Prompt templates: the picker, the editor and pasting into the active terminal. */
-export function createTemplates({ getState, runtimes, modal, save, toast }: Dependencies) {
+export function createTemplates({ getState, runtimes, modal, save, toast, submit }: Dependencies) {
   const project = (id: string) => getState().projects.find(p => p.id === id);
   const session = (id: string | undefined): Session | undefined => (id ? getState().sessions.find(s => s.id === id) : undefined);
 
@@ -22,13 +24,8 @@ export function createTemplates({ getState, runtimes, modal, save, toast }: Depe
     const id = getState().ui.activeSessionId;
     const rt = id ? runtimes.get(id) : undefined;
     if (!id || !rt?.running) return toast(t("tpl.needSession"));
-    void call("pty_write", { id, data: pasteSequence(tpl.text) })
-      .then(() => {
-        if (tpl.send) window.setTimeout(() => {
-          void call("pty_write", { id, data: "\r" }).catch((e) => toast(errorText(e)));
-        }, 150);
-      })
-      .catch((e) => toast(errorText(e)));
+    const sent = tpl.send ? submit(id, tpl.text) : call("pty_write", { id, data: pasteSequence(tpl.text) });
+    sent.catch((e) => toast(errorText(e)));
     rt.term.focus();
   }
 

@@ -1,0 +1,46 @@
+import { pasteSequence, shouldRetrySubmit, submitDelayMs, SUBMIT_RETRY_DELAYS_MS, type Session, type Status } from "./model.ts";
+
+interface Dependencies {
+  session(id: string): Session | undefined;
+  statusOf(id: string): Status;
+  running(id: string): boolean;
+  /** When the user last typed in the session's terminal (ms, `Date.now()`), 0 if never. */
+  typedAt(id: string): number;
+  /** Whether Desk sees this agent start a turn (Codex: hooks or a known conversation). */
+  observable(s: Session): boolean;
+  write(id: string, data: string): Promise<void>;
+  sleep?(ms: number): Promise<void>;
+  now?(): number;
+}
+
+/**
+ * Sends text to an agent as one prompt: paste, Enter after the agent's delay, and further Enters
+ * while a slow-paste agent has not started its turn (see `shouldRetrySubmit`).
+ * `typed`: write the text as keystrokes instead of a paste, so a slash command is recognised.
+ */
+export function createSubmitter(deps: Dependencies) {
+  const sleep = deps.sleep ?? ((ms: number) => new Promise<void>(r => setTimeout(r, ms)));
+  const now = deps.now ?? Date.now;
+
+  return async function submit(id: string, text: string, typed = false): Promise<void> {
+    const s = deps.session(id);
+    if (!s) return;
+    const started = now();
+    const before = { status: deps.statusOf(id), agentSessionId: s.agentSessionId };
+    if (text) {
+      await deps.write(id, typed ? text : pasteSequence(text));
+      await sleep(submitDelayMs(s.provider, text));
+    }
+    await deps.write(id, "\r");
+    if (!text) return;
+    for (const wait of SUBMIT_RETRY_DELAYS_MS) {
+      await sleep(wait);
+      const current = deps.session(id);
+      if (!current || !deps.running(id)) return;
+      const after = { status: deps.statusOf(id), agentSessionId: current.agentSessionId };
+      const o = { typed: deps.typedAt(id) > started, observable: deps.observable(current) };
+      if (!shouldRetrySubmit(current.provider, before, after, o)) return;
+      await deps.write(id, "\r").catch(() => {});
+    }
+  };
+}

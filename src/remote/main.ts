@@ -5,7 +5,7 @@ import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { UnicodeGraphemesAddon } from "@xterm/addon-unicode-graphemes";
 import { errorText, setLang, t, type Key } from "../i18n.ts";
-import { pasteSequence, type RemoteSnapshot } from "../model.ts";
+import type { RemoteSnapshot } from "../model.ts";
 import { PROTOCOL, REMOTE_KEYS, closeAction, optionKeys, parseServerMsg, reconnectDelay, tokenFromPairing, type ChatItem, type ClientMsg, type ServerMsg } from "./protocol.ts";
 import { parseMarkdown, type Block, type Inline } from "./markdown.ts";
 import { b64url, fromB64url } from "../web-push.ts";
@@ -653,9 +653,8 @@ function openSession(id: string) {
   form.append(file, attach, input, sendBtn);
   form.onsubmit = (e) => {
     e.preventDefault();
-    // Text ide ako bracketed paste, Enter zvlášť; prázdny text pošle len Enter.
-    if (input.value) send({ type: "input", id, data: pasteSequence(input.value) });
-    send({ type: "input", id, data: "\r" });
+    // The desktop pastes the text and presses Enter until the agent starts; empty text sends only Enter.
+    send({ type: "submit", id, text: input.value });
     showPending(input.value);
     input.value = "";
     if (chatEl) chatEl.scrollTop = chatEl.scrollHeight;
@@ -726,8 +725,7 @@ function mountBody() {
     b.title = t("remote.compact");
     b.onmousedown = (e) => e.preventDefault();
     b.onclick = () => {
-      send({ type: "input", id, data: "/compact" });
-      send({ type: "input", id, data: "\r" });
+      send({ type: "submit", id, text: "/compact", typed: true });
       showPending("/compact");
     };
     keys.append(b);
