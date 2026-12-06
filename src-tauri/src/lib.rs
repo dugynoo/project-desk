@@ -470,7 +470,7 @@ fn leaves_drive(candidate: &str) -> bool {
     false
 }
 
-/// SPIKE: the frontend's answer to an agent's messaging tool call.
+/// Delivers the frontend's answer to a pending agent messaging tool call (matched by request ID).
 #[tauri::command]
 fn agent_tool_reply(request_id: String, result: serde_json::Value) {
     hooks::agent_tool_reply(&request_id, result);

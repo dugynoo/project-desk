@@ -31,7 +31,7 @@ export interface AvailableRelease { version: string; body: string; url: string }
 /** `root`: repository root; file paths are relative to it. `base`/`current`: snapshot trees for `git_diff`. */
 export interface GitChanges { root: string; base: string; current: string; files: { status: string; path: string }[]; truncated: boolean }
 export interface ChatSource { provider: ChatProvider; agentId: string }
-/** SPIKE: an agent's messaging tool call (`from` is the calling Desk session) and the answer. */
+/** An agent's messaging tool call from its per-launch MCP server (`from` is the calling Desk session) and the answer sent back. */
 export interface AgentToolRequest { requestId: string; from: string; tool: "list_sessions" | "send_message" | "read_messages" | "instructions"; args: unknown }
 export interface AgentToolResult { ok: boolean; text: string }
 
