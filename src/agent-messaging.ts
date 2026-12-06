@@ -36,8 +36,8 @@ interface Dependencies {
   timer?(fn: () => void, ms: number): void;
 }
 
-/** A notice typed into a session. `retrying`: the submitter may still press Enter for it. */
-interface Delivery { at: number; continues: boolean; task: string; retrying: boolean }
+/** A notice typed into a session. `at`: its first Enter, then the submitter's last one. */
+interface Delivery { at: number; continues: boolean; task: string }
 
 const MAX_LOG = 300;
 /** Loop guard: two agents answering each other forever would burn both allowances. */
@@ -127,7 +127,7 @@ export function createAgentMessaging(deps: Dependencies) {
     const from = sessionById(senderId ?? "") ?? sessionById(inbox[inbox.length - 1].fromId);
     if (!from) return Promise.resolve(true);
     const task = [...inbox].reverse().find(m => m.expectsReply) ?? inbox[inbox.length - 1];
-    const delivery: Delivery = { at: 0, continues: continuesOwnTask(log, inbox), task: task.id, retrying: true };
+    const delivery: Delivery = { at: 0, continues: continuesOwnTask(log, inbox), task: task.id };
     delivering.add(target.id);
     return new Promise(resolve => {
       let entered = false;
@@ -140,8 +140,10 @@ export function createAgentMessaging(deps: Dependencies) {
       };
       const settled = () => {
         delivering.delete(target.id);
-        delivery.retrying = false;
-        if (!entered) {
+        // The submitter returns right after its last Enter: a slow-paste agent (Codex) may start
+        // its turn only then, up to 17.5 s after the first, so the grace window starts here.
+        if (entered) delivery.at = now();
+        else {
           cancel(inbox);
           resolve(false);
         }
@@ -426,13 +428,9 @@ export function createAgentMessaging(deps: Dependencies) {
       answers.delete(sessionId);
     },
     turnStarted(sessionId: string) {
-      const at = now();
       const was = agentDriven.has(sessionId);
       const d = deliveries.get(sessionId);
-      // A slow-paste agent may start only at a later Enter of the submitter (up to 17.5 s after the
-      // first): a turn that starts while those Enters still come belongs to the notice.
-      const seen = d?.retrying ? { ...d, at } : d;
-      if (!agentDrivenAfterTurnStart(was, seen, at)) agentDriven.delete(sessionId);
+      if (!agentDrivenAfterTurnStart(was, d, now())) agentDriven.delete(sessionId);
       else if (d && !d.continues) agentDriven.set(sessionId, d.task);
       deliveries.delete(sessionId);
       draft.delete(sessionId);

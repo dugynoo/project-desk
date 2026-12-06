@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createAgentMessaging } from "./agent-messaging.ts";
 import { NOT_AGENT_TEXT, STOPPED_TEXT } from "./agent-messaging-rules.ts";
+import { createSubmitter } from "./submit.ts";
 import { emptyState, type Provider, type Session } from "./model.ts";
 import type { AgentToolRequest } from "./ipc.ts";
 
@@ -261,23 +262,36 @@ test("a finish of a task from another agent is quiet and a waiting sender's fini
   assert.equal(m.quietFinish("b", "done"), false, "a turn the user started is the user's");
 });
 
-test("a turn that starts at a later Enter of the submitter still belongs to the notice", async () => {
+test("a turn that the submitter's last Enter starts still belongs to the notice", async () => {
   const { state, runtimes } = harness();
   let clock = 1_000_000;
   let status: "done" | "working" = "done";
-  let finish = () => {};
+  const statusOf = (id: string) => (id === "b" ? status : "done");
+  const enters: number[] = [];
+  // The app's submitter: Codex does not start its turn, so it presses Enter three more times.
+  const realSubmit = createSubmitter({
+    session: id => state.sessions.find(s => s.id === id), statusOf, running: () => true, typedAt: () => 0, observable: () => true,
+    write: async (_id, data) => { if (data === "\r") enters.push(clock); },
+    sleep: async ms => { clock += ms; },
+    now: () => clock,
+  });
+  let submitted: Promise<void> = Promise.resolve();
   const m = createAgentMessaging({
-    getState: () => state, runtimes, statusOf: id => (id === "b" ? status : "done"),
+    getState: () => state, runtimes, statusOf,
     modal: () => {}, select: () => {}, save: () => {}, renderSidebar: () => {}, toast: () => {}, announceFinished: () => {},
-    submit: (_id, _text, _typed, onEntered) => new Promise<void>(resolve => { onEntered?.(); finish = resolve; }),
+    submit: (id, text, typed, onEntered) => (submitted = realSubmit(id, text, typed, onEntered)),
     write: async () => {}, reply: async () => {}, now: () => clock, timer: () => {},
   });
   assert.equal((await m.request(send("a", "b"))).ok, true);
-  // Codex read the paste slowly; the third retry (17.5 s after the first Enter) starts its turn.
-  clock += 17_500;
+  await submitted;
+  // The broker sees the submitter finish right after its last Enter.
+  await new Promise(r => setImmediate(r));
+  assert.equal(enters.length, 4);
+  assert.equal(enters[3] - enters[0], 17_500, "the last Enter is past the 15 s grace from the first");
+  // Only then does Codex report the turn that last Enter started.
+  clock += 500;
   status = "working";
   m.turnStarted("b");
-  finish();
   status = "done";
   assert.equal(m.quietFinish("b", "done"), true);
 });
