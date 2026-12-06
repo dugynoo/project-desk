@@ -1,4 +1,4 @@
-import { agentCommand, archiveSession, codexHooksFit, backgroundStatus, isUuid, recordSessionExit, withoutNoDaemon,
+import { agentCommand, agentProfile, agentToolsPossible, archiveSession, codexHooksFit, backgroundStatus, isUuid, recordSessionExit, withoutNoDaemon,
   statusAfterSpawn, statusAfterStartupTimeout, type PersistedState, type Session, type Status } from "./model.ts";
 import { errorText, t } from "./i18n.ts";
 import type { MonitoredRuntime, createAgentMonitor } from "./agent-monitor.ts";
@@ -25,11 +25,13 @@ export interface LifecycleRuntime extends MonitoredRuntime {
   pausing?: boolean;
   /** Pause requested to restart on a new agent version: print this and start again. */
   restartNote?: string;
+  /** The running process was launched with the Project Desk messaging tools (set on every start). */
+  messagingTools?: boolean;
 }
 
 interface Dependencies<R extends LifecycleRuntime> {
   getState: () => PersistedState;
-  getInfo: () => { platform: string; hooksEnabled: boolean };
+  getInfo: () => { platform: string; hooksEnabled: boolean; codexAgentTools: boolean };
   runtimes: Map<string, R>;
   statuses: Map<string, Status>;
   unread: Set<string>;
@@ -117,10 +119,11 @@ export function createTerminalLifecycle<R extends LifecycleRuntime>({ getState, 
       s.agentSessionId = crypto.randomUUID();
       s.hasConversation = false;
     }
-    const { platform, hooksEnabled } = getInfo();
+    const { platform, hooksEnabled, codexAgentTools } = getInfo();
     // Without the hook, session-file discovery still finds the Codex conversation.
     const hooks = hooksEnabled && (s.provider !== "codex" || codexHooksFit(platform, p.path));
-    const command = agentCommand(s, getState().settings, platform, hooks, p.agentMessaging === true);
+    const tools = agentProfile(getState(), s) !== undefined && agentToolsPossible(s, { hooks, codexAgentTools });
+    const command = agentCommand(s, getState().settings, platform, hooks, tools);
     s.resumeAfterShutdown = false;
     s.exitCode = undefined;
     s.lastStartAt = Date.now();
@@ -131,6 +134,7 @@ export function createTerminalLifecycle<R extends LifecycleRuntime>({ getState, 
     }
     const rt = runtimes.get(s.id) ?? createRuntime(s);
     rt.observation = undefined;
+    rt.messagingTools = tools;
     statuses.set(s.id, "starting");
     layout();
     try {
@@ -178,6 +182,7 @@ export function createTerminalLifecycle<R extends LifecycleRuntime>({ getState, 
           shell: getState().settings.shell || null,
           cols: spawnCols,
           rows: spawnRows,
+          agent: tools,
         },
         onOutput: output,
       });

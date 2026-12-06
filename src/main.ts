@@ -67,7 +67,7 @@ import { errorText, type Key, setLang, t, translateDocument } from "./i18n.ts";
 
 const PROVIDER_ICON: Record<Provider, string> = { claude: "✳", codex: "‹›", antigravity: "△", shell: "▣" };
 
-let info: AppInfo = { platform: "windows", hooksEnabled: false, stateFile: "", updates: false, automaticUpdates: false };
+let info: AppInfo = { platform: "windows", hooksEnabled: false, codexAgentTools: false, stateFile: "", updates: false, automaticUpdates: false };
 let state: PersistedState = parseState(null).state;
 const runtimes = new Map<string, Runtime>();
 const statuses = new Map<string, Status>();

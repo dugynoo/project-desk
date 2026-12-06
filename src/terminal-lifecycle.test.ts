@@ -31,7 +31,7 @@ function fixture(query: (command: string) => Promise<unknown> = async () => null
     fit: { fit() {} }, pane: { remove() { removed++; } },
   };
   const lifecycle = createTerminalLifecycle({
-    getState: () => state, getInfo: () => ({ platform: "windows", hooksEnabled: true }),
+    getState: () => state, getInfo: () => ({ platform: "windows", hooksEnabled: true, codexAgentTools: true }),
     runtimes, statuses, unread,
     agentMonitor: { cancelDiscovery() {}, discover() {}, forget() {} },
     isClosing: () => false, editingId: () => undefined,
@@ -272,4 +272,24 @@ test("restart for an agent update prints its note and resumes the same conversat
   f.lifecycle.onExit(s.id, 129);
   await new Promise(done => setImmediate(done));
   assert.equal(f.calls.filter(c => c.command === "pty_spawn").length, 2);
+});
+
+test("agent session starts with messaging tools, classic without", async () => {
+  const f = fixture();
+  const s = f.state.sessions[0];
+  const profileId = "11111111-1111-4111-8111-111111111111";
+  f.state.projects[0].agentProfiles = [{ id: profileId, name: "Reviewer", role: "review", rules: "", provider: "claude" }];
+  s.provider = "claude";
+  s.agentProfileId = profileId;
+  await f.lifecycle.start(s);
+  const spawn = () => f.calls.filter(c => c.command === "pty_spawn").at(-1)!.args.args as { agent: boolean; command: string };
+  assert.equal(spawn().agent, true);
+  assert.ok(spawn().command.includes("--mcp-config"));
+  assert.equal(f.rt.messagingTools, true);
+  f.lifecycle.onExit(s.id, 0);
+  f.state.projects[0].agentProfiles = [];
+  await f.lifecycle.start(s);
+  assert.equal(spawn().agent, false);
+  assert.ok(!spawn().command.includes("--mcp-config"));
+  assert.equal(f.rt.messagingTools, false);
 });

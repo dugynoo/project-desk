@@ -475,6 +475,17 @@ export function withoutNoDaemon(command: string): string {
   return command.replace(/(^|\s)--no-daemon(?=\s|$)/g, "");
 }
 
+/** Pre-approves only Project Desk's own MCP tools for a Claude agent (verified on Claude Code 2.1.337). */
+const CLAUDE_ALLOW = "--allowedTools mcp__project-desk";
+
+/** Whether a session can get the messaging tools: needs hooks, not background, and for Codex a usable MCP override. */
+export function agentToolsPossible(
+  s: Pick<Session, "provider" | "background">,
+  o: { hooks: boolean; codexAgentTools: boolean },
+): boolean {
+  return !s.background && o.hooks && (s.provider === "claude" || (s.provider === "codex" && o.codexAgentTools));
+}
+
 export function agentCommand(
   s: Session,
   settings: Settings,
@@ -491,7 +502,7 @@ export function agentCommand(
     // SessionStart hook len pre toto spustenie (`-c`), aby Desk poznal ID aj po /resume.
     // Windows override uses TOML literal strings to survive legacy PowerShell argument passing.
     const hooks = hooksEnabled ? ` -c ${envRef(platform, "PROJECT_DESK_CODEX_HOOKS")}` : "";
-    // SPIKE: Desk's agent messaging MCP server for this launch only.
+    // Desk's MCP server (messaging tools) for this launch only; Codex pre-approval lives in the override itself.
     const mcp = hooksEnabled && messaging ? ` -c ${envRef(platform, "PROJECT_DESK_CODEX_MCP")}` : "";
     if (!s.started) return (settings.codexCommand.trim() || "codex") + hooks + mcp;
     const resume = (settings.codexResumeCommand.trim() || "codex resume") + hooks + mcp;
@@ -503,8 +514,8 @@ export function agentCommand(
   const id = s.agentSessionId;
   if (isUuid(id)) parts.push(s.hasConversation ? `--resume ${id}` : `--session-id ${id}`);
   if (hooksEnabled) parts.push(`--settings ${envRef(platform, "PROJECT_DESK_HOOK_SETTINGS")}`);
-  // SPIKE: last, because `--mcp-config` takes a variable number of values.
-  if (hooksEnabled && messaging && !s.background) parts.push(`--mcp-config ${envRef(platform, "PROJECT_DESK_MCP_CONFIG")}`);
+  // `--mcp-config` takes a variable number of values, so it stays last; the allow-list precedes it.
+  if (hooksEnabled && messaging && !s.background) parts.push(`${CLAUDE_ALLOW} --mcp-config ${envRef(platform, "PROJECT_DESK_MCP_CONFIG")}`);
   return parts.join(" ");
 }
 

@@ -9,12 +9,13 @@ import type { AgentEvent, AgentStats, ChatProvider, EditorInfo } from "./model.t
 import type { FileDrag } from "./file-drop.ts";
 import type { RemoteStatus } from "./remote/protocol.ts";
 
-export interface AppInfo { platform: string; hooksEnabled: boolean; stateFile: string; updates: boolean; automaticUpdates: boolean }
+export interface AppInfo { platform: string; hooksEnabled: boolean; codexAgentTools: boolean; stateFile: string; updates: boolean; automaticUpdates: boolean }
 export interface LoadedState { json: string | null; recovered: boolean; restored: boolean }
 export interface Backup { name: string; kind: "daily" | "shrink"; savedAt: number; projects: number; sessions: number; bytes: number }
 export interface SpawnArgs {
   id: string; outputId: string; cwd: string; provider: string; background: boolean;
   claudeCommand: string; command: string | null; shell: string | null; cols: number; rows: number;
+  agent: boolean;
 }
 export interface OutputChunk { data: string; ack?: number }
 /** A `Channel<OutputChunk>` in the app; tests pass a plain object. */
@@ -31,7 +32,7 @@ export interface AvailableRelease { version: string; body: string; url: string }
 export interface GitChanges { root: string; base: string; current: string; files: { status: string; path: string }[]; truncated: boolean }
 export interface ChatSource { provider: ChatProvider; agentId: string }
 /** SPIKE: an agent's messaging tool call (`from` is the calling Desk session) and the answer. */
-export interface AgentToolRequest { requestId: string; from: string; tool: "list_sessions" | "send_message" | "read_messages"; args: unknown }
+export interface AgentToolRequest { requestId: string; from: string; tool: "list_sessions" | "send_message" | "read_messages" | "instructions"; args: unknown }
 export interface AgentToolResult { ok: boolean; text: string }
 
 type None = Record<string, never>;

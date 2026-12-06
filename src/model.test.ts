@@ -34,6 +34,7 @@ import {
   observeSession,
   sessionDiagnostics,
   agentCommand,
+  agentToolsPossible,
   withoutNoDaemon,
   archiveSession,
   busyAgents,
@@ -1552,4 +1553,26 @@ test("agentToolsState hovorí, kedy treba reštart a kedy nástroje nebudú", ()
   assert.equal(agentToolsState({ agent: true, running: false, tools: false, possible: false }), "unavailable");
   assert.equal(agentToolsState({ agent: true, running: true, tools: true, possible: true }), undefined);
   assert.equal(agentToolsState({ agent: false, running: true, tools: false, possible: true }), undefined);
+});
+
+test("agentCommand pridá MCP len agentovi s nástrojmi", () => {
+  const tail = ` --allowedTools mcp__project-desk --mcp-config "$env:PROJECT_DESK_MCP_CONFIG"`;
+  const withTools = agentCommand(session(), DEFAULT_SETTINGS, "windows", true, true)!;
+  assert.ok(withTools.endsWith(tail), withTools);
+  assert.ok(withTools.indexOf("--settings") < withTools.indexOf("--allowedTools"));
+  assert.ok(!agentCommand(session(), DEFAULT_SETTINGS, "windows", true, false)!.includes("--mcp-config"));
+  assert.ok(!agentCommand(session({ background: true }), DEFAULT_SETTINGS, "windows", true, true)!.includes("--mcp-config"));
+  const codex = agentCommand(session({ provider: "codex" }), DEFAULT_SETTINGS, "windows", true, true)!;
+  assert.ok(codex.endsWith(' -c "$env:PROJECT_DESK_CODEX_MCP"'), codex);
+  const resumed = agentCommand(session({ provider: "codex", started: true }), DEFAULT_SETTINGS, "windows", true, true)!;
+  assert.ok(resumed.includes(`-c "$env:PROJECT_DESK_CODEX_MCP" ${ID}`), resumed);
+});
+
+test("codex agent without supported paths launches without the MCP flag", () => {
+  assert.equal(agentToolsPossible({ provider: "codex" }, { hooks: true, codexAgentTools: false }), false);
+  assert.equal(agentToolsPossible({ provider: "claude", background: true }, { hooks: true, codexAgentTools: true }), false);
+  assert.equal(agentToolsPossible({ provider: "claude" }, { hooks: true, codexAgentTools: false }), true);
+  assert.equal(agentToolsPossible({ provider: "claude" }, { hooks: false, codexAgentTools: true }), false);
+  assert.equal(agentToolsPossible({ provider: "codex" }, { hooks: true, codexAgentTools: true }), true);
+  assert.equal(agentToolsPossible({ provider: "shell" }, { hooks: true, codexAgentTools: true }), false);
 });
