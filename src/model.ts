@@ -693,6 +693,96 @@ export function isTypedInput(data: string): boolean {
   return !data.startsWith("\x1b") && /[^\x00-\x1f\x7f]/.test(data);
 }
 
+const PASTE_START = "\x1b[200~";
+const PASTE_END = "\x1b[201~";
+
+/** What one key or terminal report does to the length of a half-written prompt. */
+type DraftEffect = "add" | "edit" | "none";
+
+/** Arrows, Home and End (CSI or SS3, with or without modifiers) and Delete: they move the cursor or delete after it. */
+function editsAroundCursor(final: string, params: string): boolean {
+  if ("ABCDHF".includes(final)) return true;
+  return final === "~" && ["1", "3", "4", "7", "8"].includes(params.split(";")[0]);
+}
+
+/** The escape sequence at `i` (data[i] is Esc): where it ends and its effect. */
+function escapeSequence(data: string, i: number): { end: number; effect: DraftEffect } {
+  const next = data[i + 1];
+  // A lone Esc.
+  if (next === undefined) return { end: i + 1, effect: "none" };
+  // Shift+Enter and Alt+Enter: a newline in the prompt.
+  if (next === "\r" || next === "\n") return { end: i + 2, effect: "add" };
+  // Alt+Backspace deletes a word.
+  if (next === "\x7f" || next === "\b") return { end: i + 2, effect: "edit" };
+  const rest = data.slice(i);
+  if (next === "[") {
+    const csi = /^\x1b\[([0-?]*)[ -/]*([@-~])/.exec(rest);
+    if (!csi) return { end: data.length, effect: "none" };
+    // An X10 mouse report carries three raw bytes after `\x1b[M`.
+    const extra = csi[2] === "M" && csi[1] === "" ? 3 : 0;
+    return { end: Math.min(data.length, i + csi[0].length + extra), effect: editsAroundCursor(csi[2], csi[1]) ? "edit" : "none" };
+  }
+  if (next === "O") {
+    const ss3 = /^\x1bO([0-9;]*)([@-~])/.exec(rest);
+    if (!ss3) return { end: data.length, effect: "none" };
+    return { end: i + ss3[0].length, effect: editsAroundCursor(ss3[2], "") ? "edit" : "none" };
+  }
+  // Terminal replies in OSC, DCS, APC, PM and SOS strings run up to BEL or ST.
+  if ("]P_^X".includes(next)) {
+    const bel = data.indexOf("\x07", i + 2);
+    const st = data.indexOf("\x1b\\", i + 2);
+    if (st >= 0 && (bel < 0 || st < bel)) return { end: st + 2, effect: "none" };
+    return { end: bel >= 0 ? bel + 1 : data.length, effect: "none" };
+  }
+  // Esc and then a control key: the Esc alone, the key is read next.
+  if (next < " ") return { end: i + 1, effect: "none" };
+  // Alt+key: Alt+B and Alt+F move the cursor by a word, Alt+D deletes one.
+  return { end: i + 1 + String.fromCodePoint(data.codePointAt(i + 1)!).length, effect: "edit" };
+}
+
+/**
+ * Approximate length of the user's half-written prompt after one chunk of terminal input, read key
+ * by key (a chunk can hold several). `Infinity`: unknown, because the cursor moved or a key deleted
+ * an unknown amount; Backspace may then delete nothing, so only Enter (`\r`, the prompt is sent),
+ * Ctrl+C (Claude Code and Codex clear the input) or a turn start end it. Such keys on an empty
+ * prompt start no draft. Terminal reports (focus, mouse, replies) and a lone Esc change nothing.
+ */
+export function draftAfterInput(length: number, data: string): number {
+  let n = length;
+  const edit = () => { if (n > 0) n = Infinity; };
+  let i = 0;
+  while (i < data.length) {
+    const c = data[i];
+    if (data.startsWith(PASTE_START, i)) {
+      const end = data.indexOf(PASTE_END, i + PASTE_START.length);
+      const pasted = data.slice(i + PASTE_START.length, end < 0 ? data.length : end);
+      n += Math.max(1, [...pasted].length);
+      i = end < 0 ? data.length : end + PASTE_END.length;
+    } else if (c === "\x1b") {
+      const key = escapeSequence(data, i);
+      if (key.effect === "add") n++;
+      else if (key.effect === "edit") edit();
+      i = key.end;
+    } else if (c === "\r" || c === "\x03") {
+      n = 0;
+      i++;
+    } else if (c === "\x7f" || c === "\b") {
+      n = Math.max(0, n - 1);
+      i++;
+    } else if (c === "\n") {
+      n++;
+      i++;
+    } else if (c < " ") {
+      edit();
+      i++;
+    } else {
+      n++;
+      i += String.fromCodePoint(data.codePointAt(i)!).length;
+    }
+  }
+  return n;
+}
+
 /** Reštart na novú verziu agenta nesmie nič stratiť ani prerušiť: len nečinná, práve nesledovaná
  *  relácia bez rozpísaného vstupu, ktorej konverzáciu vie agent obnoviť. Hotovú, ešte neprečítanú
  *  počká, aby nezmizlo „hotovo“. Pracovníkov na pozadí riadi Claude sám. */

@@ -54,7 +54,7 @@ interface SidebarDependencies {
   /** Messages between agents (sessions with a profile) of a project. */
   messaging: {
     show(project: Project): void; count(projectId: string): number; unseen(sessionId: string): number;
-    activity(sessionId: string): { kind: "waits" | "task" | "answer"; text: string; hint: string } | undefined;
+    activity(sessionId: string): { kind: "held" | "waits" | "task" | "answer"; text: string; hint: string } | undefined;
     busy(projectId: string): boolean; stop(projectId: string): void; stopped(projectId: string): boolean;
   };
   /** Agent profiles: the dialogs, and what the list shows under an agent. */

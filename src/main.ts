@@ -267,7 +267,8 @@ const { setupLinks, openEditor, openTextEditor, openFile, openFolder, openFolder
 const createRuntime = createTerminalFactory({
   toast,
   getState: () => state, isMac: () => info.platform === "macos", runtimes, setupLinks, isAppShortcut, handleGlobalKey,
-  isWatched, unread, renderSidebar, notify, select, onTyped: id => { lastTyped.set(id, Date.now()); agentUpdates.input(id); agentMessaging.userInput(id); },
+  isWatched, unread, renderSidebar, notify, select, onTyped: id => { lastTyped.set(id, Date.now()); agentUpdates.input(id); },
+  onInput: (id, data) => agentMessaging.terminalInput(id, data),
 });
 const terminalLifecycle = createTerminalLifecycle({
   getState: () => state, getInfo: () => info, runtimes, statuses, unread, agentMonitor,

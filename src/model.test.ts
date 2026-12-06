@@ -10,6 +10,7 @@ import {
   profileUsage,
   agentToolsState,
   diffLines,
+  draftAfterInput,
   appWheelSteps,
   fileOpenTarget,
   remoteChatSources,
@@ -646,6 +647,33 @@ test("Enter sa zopakuje, len kým pomalý agent nezačal ťah a nikto nepísal",
     "pracujúci agent text len zaradil, odoslanie sa rozpoznať nedá");
   assert.equal(shouldRetrySubmit("codex", idle, idle, { ...ok, typed: true }), false, "Enter by odoslal rozpísaný text");
   assert.equal(shouldRetrySubmit("codex", idle, idle, { ...ok, observable: false }), false, "bez sledovania stavu naslepo nie");
+});
+
+test("draft length follows typing, deleting and sending, and gives up on cursor moves", () => {
+  assert.equal(draftAfterInput(0, "abc"), 3);
+  assert.equal(draftAfterInput(3, "\x7f\x7f\x7f"), 0);
+  assert.equal(draftAfterInput(0, "\x7f"), 0, "never below 0");
+  assert.equal(draftAfterInput(2, "\r"), 0, "Enter sends the prompt");
+  assert.equal(draftAfterInput(5, "\x03"), 0, "Ctrl+C clears the input");
+  assert.equal(draftAfterInput(2, "\x1b[D"), Infinity, "after a cursor move Backspace may delete nothing");
+  assert.equal(draftAfterInput(0, "\x1b[A"), 0, "navigation alone starts no draft");
+  assert.equal(draftAfterInput(Infinity, "\x7f"), Infinity);
+  assert.equal(draftAfterInput(2, "\x1b[I"), 2, "focus report");
+  assert.equal(draftAfterInput(0, "\x1b[200~hello\x1b[201~"), 5);
+  assert.equal(draftAfterInput(1, "\x1b\r"), 2, "Shift+Enter is a newline in the prompt");
+  assert.equal(draftAfterInput(0, "ab\x7f"), 1, "one chunk, several keys");
+  // More editing keys whose effect is unknown, and input that is no key at all.
+  for (const key of ["\x1b[1;5D", "\x1bOH", "\x1b[3~", "\x1b[1~", "\x1b\x7f", "\t", "\x15", "\x17", "\x0b", "\x19", "\x1bb"]) {
+    assert.equal(draftAfterInput(1, key), Infinity, JSON.stringify(key));
+    assert.equal(draftAfterInput(0, key), 0, JSON.stringify(key));
+  }
+  for (const reply of ["\x1b[O", "\x1b[<0;10;5M", "\x1b[M !!", "\x1b[5~", "\x1b", "\x1b]11;rgb:1e1e/1e1e/1e1e\x1b\\", "\x1bP>|xterm.js(6.0.0)\x1b\\", "\x1b[?1;2c"]) {
+    assert.equal(draftAfterInput(2, reply), 2, JSON.stringify(reply));
+    assert.equal(draftAfterInput(0, reply), 0, JSON.stringify(reply));
+  }
+  assert.equal(draftAfterInput(0, "\x1b[200~\x1b[201~"), 1, "a paste counts at least one character");
+  assert.equal(draftAfterInput(0, "\n"), 1, "Ctrl+J is a newline");
+  assert.equal(draftAfterInput(0, "😀é"), 2);
 });
 
 test("a notice may repeat Enter for Claude too, under the same conditions", () => {

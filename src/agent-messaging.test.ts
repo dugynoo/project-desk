@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createAgentMessaging } from "./agent-messaging.ts";
-import { instructionsText, NOT_AGENT_TEXT, rulesNotice, rulesNoticeNeeded, STOPPED_TEXT } from "./agent-messaging-rules.ts";
+import { instructionsText, NOT_AGENT_TEXT, rulesNotice, rulesNoticeNeeded, STOPPED_TEXT, TYPING_QUIET_MS } from "./agent-messaging-rules.ts";
 import { createSubmitter } from "./submit.ts";
 import { emptyState, type Provider, type Session, type Status } from "./model.ts";
 import type { AgentToolRequest } from "./ipc.ts";
@@ -228,6 +228,69 @@ test("a notice waits while the user is typing", async () => {
   assert.equal(submits.length, 0, "still within the typing pause");
   advance(4000);
   assert.deepEqual(submits.map(s => s.id), ["b"], "delivered once the user stopped typing");
+});
+
+/** Desk sees the Codex agent's turns start (a known conversation), so typing in it is a draft. */
+const trackCodex = (state: ReturnType<typeof harness>["state"]) => {
+  state.sessions.find(s => s.id === "b")!.agentSessionId = "33333333-3333-4333-8333-333333333333";
+};
+
+test("a held notice goes once the user deletes the draft", async () => {
+  const { m, state, submits, advance } = harness();
+  trackCodex(state);
+  m.terminalInput("b", "hi");
+  assert.match((await m.request(send("a", "b"))).text, /user is typing/);
+  advance(TYPING_QUIET_MS + 1000);
+  assert.equal(submits.length, 0, "held for the half-written prompt");
+  m.terminalInput("b", "\x7f\x7f");
+  advance(TYPING_QUIET_MS - 1000);
+  assert.equal(submits.length, 0, "deleting is typing: the quiet period applies");
+  advance(1001);
+  m.statusChanged();
+  assert.deepEqual(submits.map(s => s.id), ["b"]);
+});
+
+test("a draft edited with arrows keeps the notice held", async () => {
+  const { m, state, submits, advance } = harness();
+  trackCodex(state);
+  m.terminalInput("b", "hi");
+  assert.match((await m.request(send("a", "b"))).text, /user is typing/);
+  m.terminalInput("b", "\x1b[D");
+  m.terminalInput("b", "\x7f\x7f");
+  advance(TYPING_QUIET_MS + 1);
+  m.statusChanged();
+  assert.equal(submits.length, 0, "Backspace after a cursor move may have deleted nothing");
+  m.terminalInput("b", "\x03");
+  advance(TYPING_QUIET_MS + 1);
+  assert.deepEqual(submits.map(s => s.id), ["b"], "Ctrl+C cleared the input");
+});
+
+test("the target row says the message waits for the user's text", async () => {
+  let renders = 0;
+  const { m, state } = harness({ renderSidebar: () => { renders++; } });
+  trackCodex(state);
+  m.terminalInput("b", "hi");
+  assert.equal(m.activity("b"), undefined, "no message, nothing to say");
+  assert.match((await m.request(send("a", "b"))).text, /user is typing/);
+  const row = m.activity("b");
+  assert.equal(row?.kind, "held");
+  assert.match(row?.hint ?? "", /Implementer/, "names the sender");
+  const drawn = renders;
+  m.terminalInput("b", "\x7f");
+  assert.equal(renders, drawn, "part of the draft is left");
+  m.terminalInput("b", "\x7f");
+  assert.equal(renders, drawn + 1, "the row is drawn again once the draft is gone");
+  assert.notEqual(m.activity("b")?.kind, "held");
+});
+
+test("terminal replies are not typing; text typed into the terminal lifts Stop", () => {
+  const { m } = harness();
+  m.stop("p");
+  m.terminalInput("a", "\x1b[I");
+  m.terminalInput("a", "\x1b[<0;10;5M");
+  assert.equal(m.stopped("p"), true);
+  m.terminalInput("a", "x");
+  assert.equal(m.stopped("p"), false);
 });
 
 test("held message to a session that is no longer an agent is cancelled", async () => {

@@ -7,7 +7,7 @@
 import type { AgentToolRequest, AgentToolResult } from "./ipc.ts";
 import { el } from "./dom.ts";
 import { t } from "./i18n.ts";
-import { agentProfile, isUuid, type PersistedState, type Project, type Session, type Status } from "./model.ts";
+import { agentProfile, draftAfterInput, isTypedInput, isUuid, type PersistedState, type Project, type Session, type Status } from "./model.ts";
 import {
   agentDrivenAfterTurnStart, answerStatus, awaitingReply, checkReply, continuesOwnTask, DELIVERY_GRACE_MS, endsChain, formatInbox,
   HOLD_TEXT, holdReason, instructionsText, MAX_UNATTENDED, messageNotice, newMessageId, NO_TOOLS_TEXT, NOT_AGENT_TEXT, openRequests,
@@ -89,8 +89,12 @@ export function createAgentMessaging(deps: Dependencies) {
   /** Sessions whose finish was held back because they wait for an answer. */
   const deferred = new Set<string>();
   const lastTyped = new Map<string, number>();
-  /** Typed since the agent's last turn start: possibly a half-written prompt in its input. */
-  const draft = new Set<string>();
+  /**
+   * Approximate length of the half-written prompt in a session's input since the agent's last turn
+   * start (`draftAfterInput`); `Infinity` when unknown. Only the number, never the characters.
+   */
+  const draft = new Map<string, number>();
+  const hasDraft = (s: Session) => (draft.get(s.id) ?? 0) > 0 && tracked(s);
   /** Agents whose CLI cut their instructions short; the rules notice waits until they are free. */
   const rulesPending = new Set<string>();
   /**
@@ -138,7 +142,7 @@ export function createAgentMessaging(deps: Dependencies) {
     const d = deliveries.get(target.id);
     return holdReason(deps.statusOf(target.id), {
       typedAgoMs: at - (lastTyped.get(target.id) ?? 0),
-      draft: draft.has(target.id) && tracked(target),
+      draft: hasDraft(target),
       deliveredAgoMs: d ? at - d.at : Infinity,
     });
   }
@@ -380,12 +384,35 @@ export function createAgentMessaging(deps: Dependencies) {
     void request(req).then(result => deps.reply(req.requestId, result)).catch(() => {});
   }
 
+  /** The user typed in a session: agents of its project may message each other again (also after
+   *  "Stop agents"), and the session works for the user, not for an agent. */
+  function typed(sessionId: string) {
+    const projectId = sessionById(sessionId)?.projectId;
+    if (projectId) {
+      unattended.delete(projectId);
+      if (stoppedProjects.delete(projectId)) deps.renderSidebar();
+    }
+    lastTyped.set(sessionId, now());
+    agentDriven.delete(sessionId);
+    setupTurns.delete(sessionId);
+    deliveries.delete(sessionId);
+    answers.delete(sessionId);
+  }
+
   const titleOf = (id: string) => sessionById(id)?.title ?? short(id);
   const entries = (projectId: string) => log.filter(m => m.projectId === projectId);
 
-  /** What the session does in an exchange between agents, for its sidebar row. */
-  function activity(sessionId: string): { kind: "waits" | "task" | "answer"; text: string; hint: string } | undefined {
-    if (!isAgent(sessionById(sessionId))) return undefined;
+  /**
+   * What the session does in an exchange between agents, for its sidebar row. A message held for the
+   * user's half-written prompt comes first: it is the one that needs the user.
+   */
+  function activity(sessionId: string): { kind: "held" | "waits" | "task" | "answer"; text: string; hint: string } | undefined {
+    const s = sessionById(sessionId);
+    if (!isAgent(s)) return undefined;
+    const sender = pending.get(sessionId);
+    if (sender !== undefined && hasDraft(s)) {
+      return { kind: "held", text: t("messaging.held"), hint: t("messaging.heldHint", { name: titleOf(sender) }) };
+    }
     const at = now();
     const open = openRequests(log, sessionId, at, target => mayAnswer(target, at));
     if (open.length) {
@@ -512,20 +539,29 @@ export function createAgentMessaging(deps: Dependencies) {
     log: (projectId: string): readonly AgentMessage[] => entries(projectId),
     unseen: (sessionId: string) => unseen.get(sessionId) ?? 0,
     seen(sessionId: string) { if (unseen.delete(sessionId)) deps.renderSidebar(); },
-    /** The user typed in a session: agents of its project may message each other again (also after
-     *  "Stop agents"), and the session works for the user, not for an agent. */
+    /**
+     * A prompt from a template or the phone: the user's input like typing. How much of it stays in
+     * the input is unknown until the agent's turn starts, so notices wait for it.
+     */
     userInput(sessionId: string) {
-      const projectId = sessionById(sessionId)?.projectId;
-      if (projectId) {
-        unattended.delete(projectId);
-        if (stoppedProjects.delete(projectId)) deps.renderSidebar();
-      }
-      lastTyped.set(sessionId, now());
-      draft.add(sessionId);
-      agentDriven.delete(sessionId);
-      setupTurns.delete(sessionId);
-      deliveries.delete(sessionId);
-      answers.delete(sessionId);
+      typed(sessionId);
+      draft.set(sessionId, Infinity);
+    },
+    /**
+     * Every chunk of input written into a session's terminal. Typed or pasted text counts as the
+     * user's input; every key updates the length of the half-written prompt, and a held notice
+     * goes once it is sent or deleted. Keeps only that number, never the characters.
+     */
+    terminalInput(sessionId: string, data: string) {
+      if (isTypedInput(data)) typed(sessionId);
+      const before = draft.get(sessionId) ?? 0;
+      const after = draftAfterInput(before, data);
+      if (after > 0) draft.set(sessionId, after);
+      else draft.delete(sessionId);
+      // Deleting text is typing too: the quiet period still applies.
+      if (after !== before) lastTyped.set(sessionId, now());
+      // The row of a target with a pending notice says whether it waits for this draft.
+      if (pending.has(sessionId) && (before > 0) !== (after > 0)) deps.renderSidebar();
     },
     turnStarted(sessionId: string) {
       const was = agentDriven.has(sessionId);
