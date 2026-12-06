@@ -393,3 +393,28 @@ test("an agent whose CLI exited is not running: nothing is typed into its shell"
   // The exited agent cannot answer, so its sender's finish is not held.
   assert.equal(m.quietFinish("b", "done"), false);
 });
+
+test("a failed notice removes only its own message, also after the log was trimmed", async () => {
+  let failFirst = () => {};
+  let first = true;
+  const { m, advance } = harness({
+    submit: async (_id, _text, _typed, onEntered) => {
+      // The first notice ends without an Enter (a failed write); the others go through.
+      if (first) { first = false; await new Promise<void>(resolve => { failFirst = resolve; }); return; }
+      onEntered?.();
+    },
+  });
+  const sending = m.request(send("a", "b", "first"));
+  // While it is being typed, 300 more messages (held: b is busy) push it out of the log.
+  for (let i = 0; i < 300; i++) {
+    if (i % 9 === 0) m.userInput("c");
+    if (i % 29 === 0) advance(10 * 60_000 + 1);
+    const r = await m.request(send("a", "b", `msg ${i}`));
+    assert.equal(r.ok, true, r.text);
+  }
+  failFirst();
+  assert.equal((await sending).ok, false);
+  const log = m.log("p");
+  assert.equal(log.length, 300);
+  assert.equal(log[log.length - 1].text, "msg 299", "the newest message stays");
+});

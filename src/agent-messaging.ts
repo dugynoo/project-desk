@@ -275,7 +275,9 @@ export function createAgentMessaging(deps: Dependencies) {
     pending.set(target.id, from.id);
     if (held) schedule();
     else if (!await deliver(target)) {
-      log.splice(log.indexOf(message), 1);
+      // Other sends may have trimmed it out of the log meanwhile.
+      const index = log.indexOf(message);
+      if (index >= 0) log.splice(index, 1);
       deps.renderSidebar();
       refreshOpen?.();
       return fail(`Could not deliver the message to "${target.title}".`);
