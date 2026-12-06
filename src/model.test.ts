@@ -3,6 +3,11 @@ import assert from "node:assert/strict";
 import {
   isTurnStart,
   normalizeRole,
+  numberedName,
+  copyProfile,
+  deleteProfile,
+  agentProfile,
+  agentToolsState,
   diffLines,
   appWheelSteps,
   fileOpenTarget,
@@ -1479,4 +1484,72 @@ test("rola session je jeden riadok používateľa a prežije uloženie", () => {
   assert.equal(parsed.sessions[0].role, "tester");
   assert.equal("role" in parsed.sessions[1], false);
   assert.equal(parseState(JSON.stringify(parsed)).state.sessions[0].role, "tester");
+});
+
+const P1 = "11111111-1111-4111-8111-111111111111", P2 = "22222222-2222-4222-8222-222222222222";
+const profile = (o = {}) => ({ id: P1, name: "Reviewer", role: "Reviewer: robí review", rules: "R", provider: "codex", ...o });
+
+test("profily agentov prežijú uloženie a neplatné vypadnú", () => {
+  const raw = { projects: [{ id: "p", name: "P", path: "/p", agentProfiles: [
+    profile({ name: "  Re  viewer ", role: "a\n b", rules: "x\r\ny  " }),
+    profile({ id: "nie-uuid" }), profile({ id: P2, name: "RE viewer" }), profile({ id: P2, name: "" }),
+    profile({ id: P2, name: "Iný", role: " " }), profile({ id: P2, name: "AGY", provider: "antigravity" }),
+    profile({ id: P2, name: "Dlhý", rules: "r".repeat(5000) }),
+  ] }], sessions: [] };
+  const p = parseState(JSON.stringify(raw)).state.projects[0];
+  assert.deepEqual(p.agentProfiles?.map(x => x.name), ["Re viewer", "Dlhý"]);
+  assert.equal(p.agentProfiles?.[0].role, "a b");
+  assert.equal(p.agentProfiles?.[0].rules, "x\ny");
+  assert.equal(p.agentProfiles?.[1].rules.length, 4000);
+});
+
+test("state without profiles round-trips without new keys", () => {
+  const raw = { projects: [{ id: "p", name: "P", path: "/p" }], sessions: [{ id: "s", projectId: "p", provider: "claude", title: "A" }] };
+  const saved = JSON.parse(JSON.stringify(parseState(JSON.stringify(raw)).state));
+  assert.equal("agentProfiles" in saved.projects[0], false);
+  assert.equal("agentProfileId" in saved.sessions[0], false);
+});
+
+const agentState = () => {
+  const sess = (id: string, projectId: string, provider: string, o = {}) => ({ id, projectId, provider, title: id, agentProfileId: P1, ...o });
+  const raw = {
+    projects: [{ id: "p", name: "P", path: "/p", agentProfiles: [profile()] }, { id: "q", name: "Q", path: "/q" }],
+    sessions: [sess("a", "p", "claude"), sess("b", "q", "codex"), sess("c", "p", "claude", { background: true }),
+      sess("d", "p", "shell"), sess("e", "p", "claude", { agentProfileId: P2 }), sess("f", "p", "codex")],
+  };
+  return parseState(JSON.stringify(raw)).state;
+};
+
+test("agentProfileId zostane len pri profile vlastného projektu a nie na pozadí", () => {
+  const state = agentState();
+  const by = (id: string) => state.sessions.find(s => s.id === id)!;
+  assert.equal(agentProfile(state, by("a"))?.id, P1);
+  assert.equal(by("a").agentProfileId, P1);
+  for (const id of ["b", "c", "d", "e"]) assert.equal(by(id).agentProfileId, undefined, id);
+  assert.equal(agentProfile(state, by("b")), undefined);
+  assert.equal(agentProfile(state, { ...by("a"), background: true }), undefined);
+});
+
+test("numberedName čísluje a zmestí sa do limitu", () => {
+  const taken = new Set(["reviewer", "reviewer 2"]);
+  assert.equal(numberedName(n => taken.has(n.toLowerCase()), "Reviewer"), "Reviewer 3");
+  assert.equal(numberedName(() => false, "Tester"), "Tester");
+  assert.equal(numberedName(n => n === "x".repeat(60), "x".repeat(60)).length, 60);
+});
+
+test("copyProfile dá nové id a číslo pri zhode mena; deleteProfile spraví agentov klasickými", () => {
+  const copy = copyProfile(profile() as never, [profile() as never], P2);
+  assert.deepEqual(copy, { ...profile(), id: P2, name: "Reviewer 2" });
+  const state = agentState();
+  state.sessions.find(s => s.id === "f")!.agentProfileId = P1;
+  assert.equal(deleteProfile(state, "p", P1), 2);
+  assert.equal(state.sessions.some(s => s.agentProfileId), false);
+  assert.equal(state.projects[0].agentProfiles, undefined);
+});
+
+test("agentToolsState hovorí, kedy treba reštart a kedy nástroje nebudú", () => {
+  assert.equal(agentToolsState({ agent: true, running: true, tools: false, possible: true }), "restart");
+  assert.equal(agentToolsState({ agent: true, running: false, tools: false, possible: false }), "unavailable");
+  assert.equal(agentToolsState({ agent: true, running: true, tools: true, possible: true }), undefined);
+  assert.equal(agentToolsState({ agent: false, running: true, tools: false, possible: true }), undefined);
 });

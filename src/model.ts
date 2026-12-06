@@ -35,6 +35,18 @@ export interface Project {
   worktree?: boolean;
   /** SPIKE: agents in this project get Desk's messaging tools (MCP) at launch. */
   agentMessaging?: boolean;
+  /** Agent profiles of this project (name, role, rules, provider). */
+  agentProfiles?: AgentProfile[];
+}
+
+export type AgentProvider = "claude" | "codex";
+
+export interface AgentProfile {
+  id: string;
+  name: string;
+  role: string;
+  rules: string;
+  provider: AgentProvider;
 }
 
 /** Text, ktorý sa vloží do terminálu ako prompt. Bez `projectId` platí pre všetky projekty. */
@@ -74,6 +86,8 @@ export interface Session {
   markedUnread?: boolean;
   /** SPIKE: what the user wants this agent to do in the project; other agents see it (agent messaging). */
   role?: string;
+  /** Profile (of the session's own project) this session runs as. */
+  agentProfileId?: string;
   exitCode?: number | null;
   createdAt: number;
   lastUsedAt: number;
@@ -241,8 +255,14 @@ export function parseState(raw: string | null | undefined): { state: PersistedSt
 
   for (const p of Array.isArray(data.projects) ? data.projects : []) {
     if (isObj(p) && str(p.id) && str(p.name) && str(p.path)) {
+      const profiles: AgentProfile[] = [];
+      for (const raw of Array.isArray(p.agentProfiles) ? p.agentProfiles : []) {
+        const profile = parseProfile(raw);
+        if (profile && !profiles.some((x) => x.id === profile.id) && !profileNameTaken(profiles, profile.name)) profiles.push(profile);
+      }
       state.projects.push({ id: p.id, name: p.name, path: p.path, collapsed: p.collapsed === true, pinned: p.pinned === true,
-        ...(p.worktree === true ? { worktree: true } : {}), ...(p.agentMessaging === true ? { agentMessaging: true } : {}) });
+        ...(p.worktree === true ? { worktree: true } : {}), ...(p.agentMessaging === true ? { agentMessaging: true } : {}),
+        ...(profiles.length ? { agentProfiles: profiles } : {}) });
     } else dropped++;
   }
   const projectIds = new Set(state.projects.map((p) => p.id));
@@ -281,6 +301,7 @@ export function parseState(raw: string | null | undefined): { state: PersistedSt
         hidden: s.hidden === true,
         markedUnread: s.markedUnread === true || undefined,
         ...(normalizeRole(s.role) ? { role: normalizeRole(s.role) } : {}),
+        ...(agentProfileIdFits(state, s) ? { agentProfileId: s.agentProfileId as string } : {}),
         exitCode: typeof s.exitCode === "number" && Number.isInteger(s.exitCode) ? s.exitCode : undefined,
         lastStartAt: typeof s.lastStartAt === "number" ? s.lastStartAt : undefined,
         createdAt: num(s.createdAt, Date.now()),
@@ -568,6 +589,77 @@ export function normalizeRole(value: unknown): string | undefined {
   if (typeof value !== "string") return undefined;
   const role = value.replace(/\s+/g, " ").trim().slice(0, ROLE_MAX).trim();
   return role || undefined;
+}
+
+export const PROFILE_NAME_MAX = 60;
+export const RULES_MAX = 4000;
+
+export function normalizeProfileName(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const name = value.replace(/\s+/g, " ").trim().slice(0, PROFILE_NAME_MAX).trim();
+  return name || undefined;
+}
+
+export function normalizeRules(value: unknown): string {
+  return typeof value === "string" ? value.replace(/\r\n/g, "\n").trim().slice(0, RULES_MAX).trim() : "";
+}
+
+export function parseProfile(raw: unknown): AgentProfile | undefined {
+  if (!isObj(raw) || !isUuid(raw.id) || (raw.provider !== "claude" && raw.provider !== "codex")) return undefined;
+  const name = normalizeProfileName(raw.name);
+  const role = normalizeRole(raw.role);
+  if (!name || !role) return undefined;
+  return { id: raw.id, name, role, rules: normalizeRules(raw.rules), provider: raw.provider };
+}
+
+export function profileNameTaken(profiles: readonly AgentProfile[], name: string, exceptId?: string): boolean {
+  const key = name.toLowerCase();
+  return profiles.some((p) => p.id !== exceptId && p.name.toLowerCase() === key);
+}
+
+/** `base`, else `base 2`, `base 3`...; the base is trimmed so the result fits `max`. */
+export function numberedName(taken: (name: string) => boolean, base: string, max = PROFILE_NAME_MAX): string {
+  if (base.length <= max && !taken(base)) return base;
+  for (let n = 2; ; n++) {
+    const suffix = ` ${n}`;
+    const name = base.slice(0, Math.max(0, max - suffix.length)).trimEnd() + suffix;
+    if (!taken(name)) return name;
+  }
+}
+
+function agentProfileIdFits(state: PersistedState, s: Record<string, unknown>): boolean {
+  if (!isUuid(s.agentProfileId) || s.background === true || (s.provider !== "claude" && s.provider !== "codex")) return false;
+  const id = s.agentProfileId;
+  return !!state.projects.find((p) => p.id === s.projectId)?.agentProfiles?.some((x) => x.id === id);
+}
+
+/** The profile a session runs as: from its own project, only for non-background claude/codex. */
+export function agentProfile(state: PersistedState, s: Session): AgentProfile | undefined {
+  if ((s.provider !== "claude" && s.provider !== "codex") || s.background || !s.agentProfileId) return undefined;
+  return state.projects.find((p) => p.id === s.projectId)?.agentProfiles?.find((x) => x.id === s.agentProfileId);
+}
+
+export function copyProfile(source: AgentProfile, into: readonly AgentProfile[], id: string): AgentProfile {
+  return { ...source, id, name: numberedName((n) => profileNameTaken(into, n), source.name) };
+}
+
+/** Removes the profile; sessions that used it become plain sessions. Returns how many. */
+export function deleteProfile(state: PersistedState, projectId: string, profileId: string): number {
+  const project = state.projects.find((p) => p.id === projectId);
+  if (!project?.agentProfiles) return 0;
+  project.agentProfiles = project.agentProfiles.filter((p) => p.id !== profileId);
+  if (!project.agentProfiles.length) delete project.agentProfiles;
+  let cleared = 0;
+  for (const s of state.sessions) {
+    if (s.projectId === projectId && s.agentProfileId === profileId) { delete s.agentProfileId; cleared++; }
+  }
+  return cleared;
+}
+
+export function agentToolsState(o: { agent: boolean; running: boolean; tools: boolean; possible: boolean }): "restart" | "unavailable" | undefined {
+  if (!o.agent) return undefined;
+  if (!o.possible) return "unavailable";
+  return o.running && !o.tools ? "restart" : undefined;
 }
 
 export type Status =
