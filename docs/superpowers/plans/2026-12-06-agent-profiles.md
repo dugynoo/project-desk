@@ -113,7 +113,13 @@ Over aj `codex --version`. V konfiguračnej referencii Codexu (developers.openai
 
 Doplň do sekcie nižšie verzie CLI a štyri hodnoty z Interfaces.
 
-**Výsledok:** _(doplní implementátor)_
+**Výsledok** (2026-12-06, Claude Code 2.1.337, codex-cli 0.174.0, Windows):
+- `CLAUDE_ALLOW` = `--allowedTools mcp__project-desk` (pred `--mcp-config`). Bez neho Claude nástroj nespustí (sonda nedostala `tools/call`), s ním vráti `pong-9183`.
+- `CODEX_APPROVAL` = `default_tools_approval_mode='approve'` vnútri inline tabuľky: `mcp_servers.project-desk={command='…',args=[…],default_tools_approval_mode='approve'}`. Bez neho `codex exec` volanie zrušil („interactive approval is unavailable in exec mode“), Codex sa teda na MCP nástroje pýta. S ním volanie prešlo bez chyby konfigurácie.
+- `INSTRUCTIONS_OK`: Claude áno, Codex áno. Oba vrátili kanárika na konci ~3930 znakov inštrukcií. Dlhšie inštrukcie neoverené.
+- `RULES_NOTICE_PROVIDERS`: žiadne, Task 9 sa preskočí.
+- Oba CLI pošlú pred `initialize` aj požiadavku `server/discover`. Neznáma metóda s id dostane chybu JSON-RPC, čo nevadí.
+- Interaktívne schvaľovanie v Codexe sa overí naživo v Tasku 11.
 
 ---
 
