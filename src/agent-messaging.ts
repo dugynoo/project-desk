@@ -1,21 +1,23 @@
 /**
- * SPIKE (prototype): agents in one project message each other through Desk's MCP tools.
- * The target terminal gets a short notice and the agent reads the text with read_messages.
- * The log stays in memory only and is lost on restart.
+ * Messages between agents: sessions with a profile in one project exchange them through the
+ * Project Desk MCP tools. The target's terminal gets only a one-line notice with the sender's name
+ * and the agent reads the text with read_messages. The log lives only in this module's memory:
+ * it is never saved, sent to hooks or phones, and it is empty after a restart.
  */
-import { call, type AgentToolRequest, type AgentToolResult } from "./ipc.ts";
+import type { AgentToolRequest, AgentToolResult } from "./ipc.ts";
 import { el } from "./dom.ts";
 import { t } from "./i18n.ts";
-import { isUuid, normalizeRole, pasteSequence, ROLE_MAX, type PersistedState, type Project, type Provider, type Session, type Status } from "./model.ts";
+import { agentProfile, isUuid, type PersistedState, type Project, type Session, type Status } from "./model.ts";
 import {
   agentDrivenAfterTurnStart, answerStatus, awaitingReply, checkReply, continuesOwnTask, DELIVERY_GRACE_MS, endsChain, formatInbox,
-  HOLD_TEXT, holdReason, MAX_UNATTENDED, messageNotice, newMessageId, openRequests, parseSendArgs, resolveTarget, unattendedLimitText,
-  type AgentMessage, type HoldReason,
+  HOLD_TEXT, holdReason, instructionsText, MAX_UNATTENDED, messageNotice, newMessageId, NO_TOOLS_TEXT, NOT_AGENT_TEXT, openRequests,
+  parseSendArgs, resolveTarget, STOPPED_TEXT, unattendedLimitText, type AgentInfo, type AgentMessage, type HoldReason,
 } from "./agent-messaging-rules.ts";
 
 interface Dependencies {
   getState(): PersistedState;
-  runtimes: ReadonlyMap<string, { running: boolean }>;
+  /** `messagingTools`: the running process was launched with the Project Desk MCP server. */
+  runtimes: ReadonlyMap<string, { running: boolean; messagingTools?: boolean }>;
   statusOf(id: string): Status;
   modal(build: (box: HTMLElement, close: () => void) => void, onClose: () => void): void;
   select(id: string): void;
@@ -24,18 +26,20 @@ interface Dependencies {
   toast(text: string): void;
   /** A finish held back while the session waited for an answer that will not come now. */
   announceFinished(id: string): void;
+  /** The app's shared submitter: paste, Enter, more Enters for slow-paste agents; `onEntered` after the first Enter. */
+  submit(id: string, text: string, typed?: boolean, onEntered?: () => void): Promise<void>;
+  /** Raw terminal input (Esc for "Stop agents"). */
+  write(id: string, data: string): Promise<void>;
+  /** Answers an agent's tool call; the hook server waits for it at most 10 s. */
+  reply(requestId: string, result: AgentToolResult): Promise<void>;
+  now?(): number;
+  timer?(fn: () => void, ms: number): void;
 }
 
-const AGENTS: ReadonlySet<Provider> = new Set(["claude", "codex", "antigravity"]);
+/** A notice typed into a session. `retrying`: the submitter may still press Enter for it. */
+interface Delivery { at: number; continues: boolean; task: string; retrying: boolean }
+
 const MAX_LOG = 300;
-/**
- * Codex (and probably AGY) on Windows receives a paste as a stream of key presses and an Enter
- * that arrives while it is still reading them becomes a newline in the text instead of sending
- * it (measured: 122 characters need more than 150 ms, 335 more than 400 ms). The terminal
- * therefore gets only a short notice; the text is fetched with read_messages.
- */
-const ENTER_DELAY_MS: Partial<Record<Provider, number>> = { claude: 150 };
-const DEFAULT_ENTER_DELAY_MS = 1000;
 /** Loop guard: two agents answering each other forever would burn both allowances. */
 const RATE_COUNT = 30;
 const RATE_WINDOW_MS = 10 * 60_000;
@@ -55,17 +59,22 @@ const ok = (text: string): AgentToolResult => ({ ok: true, text });
 const fail = (text: string): AgentToolResult => ({ ok: false, text });
 
 export function createAgentMessaging(deps: Dependencies) {
+  const now = deps.now ?? Date.now;
+  const timer = deps.timer ?? ((fn: () => void, ms: number) => { setTimeout(fn, ms); });
   const log: AgentMessage[] = [];
   /** Incoming messages per session not yet seen by the user. */
   const unseen = new Map<string, number>();
   /** Agent messages per project since the user last typed in one of its sessions. */
   const unattended = new Map<string, number>();
+  /** Projects whose agents the user stopped: no messages until the user types in one of their sessions. */
+  const stoppedProjects = new Set<string>();
   let refreshOpen: (() => void) | undefined;
   /** Sessions with unread messages whose notice waits until the agent is free; value = latest sender. */
   const pending = new Map<string, string>();
+  /** Notice being typed: from the paste until the submitter's last Enter, so notices never overlap. */
   const delivering = new Set<string>();
-  /** Last notice typed into a session, whether it continues the session's own task, and the message it brought. */
-  const deliveries = new Map<string, { at: number; continues: boolean; task: string }>();
+  /** Last notice typed into a session (after its first Enter). */
+  const deliveries = new Map<string, Delivery>();
   /** Sessions working on a task another agent gave them (value = that message): their finishes do not notify the user. */
   const agentDriven = new Map<string, string>();
   /** Last final answer a session got since the user typed in it. */
@@ -75,66 +84,97 @@ export function createAgentMessaging(deps: Dependencies) {
   const lastTyped = new Map<string, number>();
   /** Typed since the agent's last turn start: possibly a half-written prompt in its input. */
   const draft = new Set<string>();
-  let timer: number | undefined;
+  let scheduled = false;
 
-  const write = (id: string, data: string) => call("pty_write", { id, data });
   const sessionById = (id: string) => deps.getState().sessions.find(s => s.id === id);
+  /** An agent is a session with a profile of its own project; nothing else gets notices or tools. */
+  const isAgent = (s: Session | undefined): s is Session => s !== undefined && agentProfile(deps.getState(), s) !== undefined;
 
-  function hold(target: Session, now: number): HoldReason | undefined {
+  function cancel(messages: readonly AgentMessage[]) {
+    for (const m of messages) if (!m.read) { m.read = true; m.cancelled = true; }
+  }
+
+  function hold(target: Session, at: number): HoldReason | undefined {
     if (delivering.has(target.id)) return "busy";
     const d = deliveries.get(target.id);
     return holdReason(deps.statusOf(target.id), {
-      typedAgoMs: now - (lastTyped.get(target.id) ?? 0),
+      typedAgoMs: at - (lastTyped.get(target.id) ?? 0),
       draft: draft.has(target.id) && tracked(target),
-      deliveredAgoMs: d ? now - d.at : Infinity,
+      deliveredAgoMs: d ? at - d.at : Infinity,
     });
   }
 
-  function mayAnswer(targetId: string, now: number): boolean {
+  function mayAnswer(targetId: string, at: number): boolean {
     if (deps.runtimes.get(targetId)?.running !== true) return false;
     if (pending.has(targetId) || delivering.has(targetId) || ACTIVE.has(deps.statusOf(targetId))) return true;
     const d = deliveries.get(targetId);
-    return d !== undefined && now - d.at < DELIVERY_GRACE_MS;
+    return d !== undefined && at - d.at < DELIVERY_GRACE_MS;
   }
 
-  const awaiting = (id: string, now: number) => awaitingReply(log, id, now, target => mayAnswer(target, now));
+  const awaiting = (id: string, at: number) => awaitingReply(log, id, at, target => mayAnswer(target, at));
 
-  /** Types the notice for the target's unread messages; false when the terminal refused it. */
-  async function deliver(target: Session): Promise<boolean> {
+  /**
+   * Types the notice for the target's unread messages. Resolves true once the first Enter is
+   * written (the submitter's further Enters go on in the background: a tool call must not wait
+   * for them) and false when nothing reached the terminal; those messages are then cancelled.
+   */
+  function deliver(target: Session): Promise<boolean> {
     const senderId = pending.get(target.id);
     pending.delete(target.id);
     const inbox = log.filter(m => m.toId === target.id && !m.read);
     // The agent already read them on its own.
-    if (!inbox.length) return true;
+    if (!inbox.length) return Promise.resolve(true);
     const from = sessionById(senderId ?? "") ?? sessionById(inbox[inbox.length - 1].fromId);
-    if (!from) return true;
+    if (!from) return Promise.resolve(true);
+    const task = [...inbox].reverse().find(m => m.expectsReply) ?? inbox[inbox.length - 1];
+    const delivery: Delivery = { at: 0, continues: continuesOwnTask(log, inbox), task: task.id, retrying: true };
     delivering.add(target.id);
-    try {
-      await write(target.id, pasteSequence(messageNotice(from)));
-      await new Promise(r => setTimeout(r, ENTER_DELAY_MS[target.provider] ?? DEFAULT_ENTER_DELAY_MS));
-      await write(target.id, "\r");
-      const task = [...inbox].reverse().find(m => m.expectsReply) ?? inbox[inbox.length - 1];
-      deliveries.set(target.id, { at: Date.now(), continues: continuesOwnTask(log, inbox), task: task.id });
-      return true;
-    } catch {
-      return false;
-    } finally {
-      delivering.delete(target.id);
-    }
+    return new Promise(resolve => {
+      let entered = false;
+      const onEntered = () => {
+        if (entered) return;
+        entered = true;
+        delivery.at = now();
+        deliveries.set(target.id, delivery);
+        resolve(true);
+      };
+      const settled = () => {
+        delivering.delete(target.id);
+        delivery.retrying = false;
+        if (!entered) {
+          cancel(inbox);
+          resolve(false);
+        }
+        deps.renderSidebar();
+        refreshOpen?.();
+      };
+      // Called right away; a submitter that throws counts as a failed write.
+      new Promise<void>(go => go(deps.submit(target.id, messageNotice(from), false, onEntered))).then(settled, settled);
+    });
   }
 
   function flush() {
-    const now = Date.now();
+    const at = now();
+    // A session that is no longer an agent cannot read its messages; it never gets a notice.
+    cancel(log.filter(m => !m.read && !isAgent(sessionById(m.toId))));
     for (const id of [...pending.keys()]) {
       const target = sessionById(id);
-      if (!target) { pending.delete(id); continue; }
-      if (deps.runtimes.get(id)?.running !== true || hold(target, now)) continue;
-      void deliver(target).then(() => { deps.renderSidebar(); refreshOpen?.(); schedule(); });
+      if (!isAgent(target)) { pending.delete(id); continue; }
+      const rt = deps.runtimes.get(id);
+      if (rt?.running !== true) continue;
+      if (rt.messagingTools !== true) {
+        // Restarted without the tools: it could not read them.
+        pending.delete(id);
+        cancel(log.filter(m => m.toId === id));
+        continue;
+      }
+      if (hold(target, at)) continue;
+      void deliver(target).then(() => { deps.renderSidebar(); refreshOpen?.(); });
     }
     for (const id of [...deferred]) {
       const status = deps.statusOf(id);
       if (status !== "done" && status !== "idle") { deferred.delete(id); continue; }
-      if (awaiting(id, now)) continue;
+      if (awaiting(id, at)) continue;
       deferred.delete(id);
       deps.announceFinished(id);
     }
@@ -142,33 +182,51 @@ export function createAgentMessaging(deps: Dependencies) {
   }
 
   function schedule() {
-    if (timer !== undefined || (!pending.size && !deferred.size)) return;
-    timer = window.setTimeout(() => { timer = undefined; flush(); }, FLUSH_MS);
+    if (scheduled || (!pending.size && !deferred.size)) return;
+    scheduled = true;
+    timer(() => { scheduled = false; flush(); }, FLUSH_MS);
   }
 
   async function handle(req: AgentToolRequest): Promise<AgentToolResult> {
     const state = deps.getState();
     const from = state.sessions.find(s => s.id === req.from);
     if (!from) return fail("This session is no longer in Project Desk.");
+    const own = agentProfile(state, from);
     const p = state.projects.find(x => x.id === from.projectId);
-    if (!p?.agentMessaging) return fail("The user turned off agent messaging for this project in Project Desk.");
-    const peers = state.sessions.filter(s => s.projectId === p.id && AGENTS.has(s.provider));
+    if (!own || !p) return fail(NOT_AGENT_TEXT);
+    const reader = { title: from.title, role: own.role, rules: own.rules };
+    if (req.tool === "instructions") return ok(instructionsText(reader));
+    const agents = state.sessions.flatMap(s => {
+      const profile = s.projectId === p.id ? agentProfile(state, s) : undefined;
+      return profile ? [{ s, profile }] : [];
+    });
+    const peers = agents.map(a => a.s);
     if (req.tool === "read_messages") {
       const inbox = log.filter(m => m.toId === from.id && !m.read);
-      if (!inbox.length) return ok("No new messages.");
       for (const m of inbox) m.read = true;
-      return ok(formatInbox(inbox, id => state.sessions.find(s => s.id === id), from.role));
+      if (inbox.length) refreshOpen?.();
+      const sender = (id: string): AgentInfo | undefined => {
+        const s = state.sessions.find(x => x.id === id);
+        if (!s) return undefined;
+        const role = agentProfile(state, s)?.role;
+        return { id: s.id, title: s.title, provider: s.provider, ...(role ? { role } : {}) };
+      };
+      return ok(formatInbox(inbox, sender, reader));
     }
     if (req.tool === "list_sessions") {
       return ok(JSON.stringify({
         project: p.name,
         you: from.id,
-        sessions: peers.map(s => ({
-          id: s.id, name: s.title, provider: s.provider, ...(s.role ? { role: s.role } : {}), status: deps.statusOf(s.id),
-          running: deps.runtimes.get(s.id)?.running === true, ...(s.id === from.id ? { you: true } : {}),
-        })),
+        sessions: agents.map(({ s, profile }) => {
+          const rt = deps.runtimes.get(s.id);
+          return {
+            id: s.id, name: s.title, provider: s.provider, profile: profile.name, role: profile.role, status: deps.statusOf(s.id),
+            running: rt?.running === true, messages: rt?.messagingTools === true, ...(s.id === from.id ? { you: true } : {}),
+          };
+        }),
       }, null, 2));
     }
+    if (stoppedProjects.has(p.id)) return fail(STOPPED_TEXT);
     const args = parseSendArgs(req.args);
     if (typeof args === "string") return fail(args);
     const original = args.replyTo ? checkReply(log, from.id, args.replyTo) : undefined;
@@ -176,28 +234,32 @@ export function createAgentMessaging(deps: Dependencies) {
     const named = args.to ? resolveTarget(peers, args.to) : undefined;
     if (typeof named === "string") return fail(named);
     const target = original ? peers.find(s => s.id === original.fromId) : named;
-    if (!target) return fail("The sender of that message is no longer in this project.");
+    if (!target) return fail("The sender of that message is no longer an agent in this project.");
     if (original && named && named.id !== target.id) return fail(`Message ${original.id} came from "${target.title}"; an answer goes to its sender.`);
     if (target.id === from.id) return fail("That is your own session.");
     const expectsReply = args.expectsReply ?? !original;
     const sent = unattended.get(p.id) ?? 0;
     if (sent >= MAX_UNATTENDED && !endsChain({ replyTo: original?.id, expectsReply })) return fail(unattendedLimitText(sent));
-    if (deps.runtimes.get(target.id)?.running !== true) return fail(`"${target.title}" is not running. Ask the user to start it.`);
-    const now = Date.now();
-    if (log.filter(m => m.projectId === p.id && m.at > now - RATE_WINDOW_MS).length >= RATE_COUNT) {
+    const at = now();
+    if (log.filter(m => m.projectId === p.id && m.at > at - RATE_WINDOW_MS).length >= RATE_COUNT) {
       return fail(`Message limit reached (${RATE_COUNT} per 10 minutes in this project). Stop and report to the user.`);
     }
+    const rt = deps.runtimes.get(target.id);
+    if (rt?.running !== true) return fail(`"${target.title}" is not running. Ask the user to start it.`);
+    if (rt.messagingTools !== true) return fail(NO_TOOLS_TEXT(target.title));
     // In the inbox before the notice, so an agent that reacts at once finds it.
     const message: AgentMessage = {
-      id: newMessageId(log), projectId: p.id, fromId: from.id, toId: target.id, text: args.text, at: now, expectsReply,
+      id: newMessageId(log), projectId: p.id, fromId: from.id, toId: target.id, text: args.text, at, expectsReply,
       ...(original ? { replyTo: original.id } : {}),
     };
     log.push(message);
-    const held = hold(target, now);
+    const held = hold(target, at);
     pending.set(target.id, from.id);
     if (held) schedule();
     else if (!await deliver(target)) {
       log.splice(log.indexOf(message), 1);
+      deps.renderSidebar();
+      refreshOpen?.();
       return fail(`Could not deliver the message to "${target.title}".`);
     }
     if (endsChain(message)) answers.set(target.id, message.id);
@@ -215,57 +277,27 @@ export function createAgentMessaging(deps: Dependencies) {
     return ok(`${where} ${next}`);
   }
 
+  /** The answer to one tool call; `onRequest` sends it back to the agent. */
+  async function request(req: AgentToolRequest): Promise<AgentToolResult> {
+    try {
+      return await handle(req);
+    } catch {
+      return fail("Project Desk could not handle the request.");
+    }
+  }
+
   function onRequest(req: AgentToolRequest) {
-    void handle(req)
-      .catch(() => fail("Project Desk could not handle the request."))
-      .then(result => call("agent_tool_reply", { requestId: req.requestId, result }))
-      .catch(() => {});
-  }
-
-  /** The user's one-line description of what the agent does here; other agents see it. */
-  function editRole(s: Session) {
-    deps.modal((box, close) => {
-      box.append(el("h3", "", t("messaging.roleTitle", { name: s.title })), el("p", "note", t("messaging.roleHint")));
-      const input = el("input") as HTMLInputElement;
-      input.className = "messaging-role-input";
-      input.maxLength = ROLE_MAX;
-      input.value = s.role ?? "";
-      input.placeholder = t("messaging.rolePlaceholder");
-      const commit = () => {
-        const role = normalizeRole(input.value);
-        if (role) s.role = role; else delete s.role;
-        deps.save();
-        deps.renderSidebar();
-        close();
-      };
-      input.onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); commit(); } };
-      const actions = el("div", "actions");
-      const cancel = el("button", "", t("common.cancel"));
-      cancel.onclick = close;
-      const saveBtn = el("button", "primary", t("common.save"));
-      saveBtn.onclick = commit;
-      actions.append(cancel, saveBtn);
-      box.append(input, actions);
-      setTimeout(() => input.focus());
-    }, () => {});
-  }
-
-  function toggle(p: Project) {
-    p.agentMessaging = !p.agentMessaging || undefined;
-    deps.save();
-    deps.renderSidebar();
-    refreshOpen?.();
-    if (p.agentMessaging) deps.toast(t("messaging.enabledToast"));
+    void request(req).then(result => deps.reply(req.requestId, result)).catch(() => {});
   }
 
   const titleOf = (id: string) => sessionById(id)?.title ?? short(id);
+  const entries = (projectId: string) => log.filter(m => m.projectId === projectId);
 
   /** What the session does in an exchange between agents, for its sidebar row. */
   function activity(sessionId: string): { kind: "waits" | "task" | "answer"; text: string; hint: string } | undefined {
-    const s = sessionById(sessionId);
-    if (!s || !deps.getState().projects.find(p => p.id === s.projectId)?.agentMessaging) return;
-    const now = Date.now();
-    const open = openRequests(log, sessionId, now, target => mayAnswer(target, now));
+    if (!isAgent(sessionById(sessionId))) return undefined;
+    const at = now();
+    const open = openRequests(log, sessionId, at, target => mayAnswer(target, at));
     if (open.length) {
       const m = open[open.length - 1];
       const name = titleOf(m.toId);
@@ -291,25 +323,28 @@ export function createAgentMessaging(deps: Dependencies) {
   /** Agents of the project are in an exchange the user may want to stop. */
   function busy(projectId: string): boolean {
     const ids = deps.getState().sessions.filter(s => s.projectId === projectId).map(s => s.id);
-    const now = Date.now();
+    const at = now();
     return ids.some(id => pending.has(id) || delivering.has(id) || (agentDriven.has(id) && ACTIVE.has(deps.statusOf(id)))
-      || awaiting(id, now));
+      || awaiting(id, at));
   }
 
-  /** The user's brake: messaging off, undelivered messages cancelled, agent-given turns interrupted. */
-  function stop(p: Project) {
-    const ids = new Set(deps.getState().sessions.filter(s => s.projectId === p.id).map(s => s.id));
-    for (const m of log) if (ids.has(m.toId) && !m.read) { m.read = true; m.cancelled = true; }
+  /**
+   * The user's brake: undelivered messages cancelled, agents working on another agent's task
+   * interrupted, and no messages in the project until the user types in one of its sessions.
+   */
+  function stop(projectId: string) {
+    const sessions = deps.getState().sessions.filter(s => s.projectId === projectId);
+    cancel(entries(projectId));
     let interrupted = 0;
-    for (const id of ids) {
-      if (agentDriven.has(id) && INTERRUPTIBLE.has(deps.statusOf(id)) && deps.runtimes.get(id)?.running) {
-        void write(id, "\x1b").catch(() => {});
+    for (const s of sessions) {
+      const id = s.id;
+      if (agentDriven.has(id) && isAgent(s) && INTERRUPTIBLE.has(deps.statusOf(id)) && deps.runtimes.get(id)?.running) {
+        void deps.write(id, "\x1b").catch(() => {});
         interrupted++;
       }
       pending.delete(id); deferred.delete(id); agentDriven.delete(id); deliveries.delete(id);
     }
-    p.agentMessaging = undefined;
-    deps.save();
+    stoppedProjects.add(projectId);
     deps.renderSidebar();
     refreshOpen?.();
     deps.toast(t("messaging.stopped", { n: interrupted }));
@@ -327,16 +362,13 @@ export function createAgentMessaging(deps: Dependencies) {
       const title = el("h3", "", t("messaging.title", { name: p.name }));
       const stopBtn = el("button", "danger", t("messaging.stop"));
       stopBtn.title = t("messaging.stopHint");
-      stopBtn.onclick = () => stop(p);
-      const toggleBtn = el("button", "");
-      toggleBtn.onclick = () => toggle(p);
-      head.append(title, stopBtn, toggleBtn);
+      stopBtn.onclick = () => stop(p.id);
+      head.append(title, stopBtn);
       const list = el("div", "messaging-list");
       const render = () => {
-        toggleBtn.textContent = t(p.agentMessaging ? "messaging.disable" : "messaging.enable");
-        stopBtn.hidden = !p.agentMessaging || !busy(p.id);
-        const items = log.filter(m => m.projectId === p.id);
-        if (!items.length) { list.replaceChildren(el("p", "note", t(p.agentMessaging ? "messaging.empty" : "messaging.off"))); return; }
+        stopBtn.hidden = !busy(p.id);
+        const items = entries(p.id);
+        if (!items.length) { list.replaceChildren(el("p", "note", t("messaging.empty"))); return; }
         list.replaceChildren(...items.map(m => {
           const row = el("div", "messaging-item");
           const meta = el("div", "messaging-meta");
@@ -368,45 +400,52 @@ export function createAgentMessaging(deps: Dependencies) {
 
   return {
     onRequest,
-    toggle,
+    request,
     show,
     activity,
     busy,
     stop,
-    editRole,
-    count: (projectId: string) => log.filter(m => m.projectId === projectId).length,
+    stopped: (projectId: string) => stoppedProjects.has(projectId),
+    count: (projectId: string) => entries(projectId).length,
+    /** Read-only view of the project's messages (the window and tests). */
+    log: (projectId: string): readonly AgentMessage[] => entries(projectId),
     unseen: (sessionId: string) => unseen.get(sessionId) ?? 0,
     seen(sessionId: string) { if (unseen.delete(sessionId)) deps.renderSidebar(); },
-    /** The user typed in a session: agents of its project may message each other again,
-     *  and the session works for the user, not for an agent. */
+    /** The user typed in a session: agents of its project may message each other again (also after
+     *  "Stop agents"), and the session works for the user, not for an agent. */
     userInput(sessionId: string) {
       const projectId = sessionById(sessionId)?.projectId;
-      if (projectId) unattended.delete(projectId);
-      lastTyped.set(sessionId, Date.now());
+      if (projectId) {
+        unattended.delete(projectId);
+        if (stoppedProjects.delete(projectId)) deps.renderSidebar();
+      }
+      lastTyped.set(sessionId, now());
       draft.add(sessionId);
       agentDriven.delete(sessionId);
       deliveries.delete(sessionId);
       answers.delete(sessionId);
     },
     turnStarted(sessionId: string) {
+      const at = now();
       const was = agentDriven.has(sessionId);
       const d = deliveries.get(sessionId);
-      if (!agentDrivenAfterTurnStart(was, d, Date.now())) agentDriven.delete(sessionId);
+      // A slow-paste agent may start only at a later Enter of the submitter (up to 17.5 s after the
+      // first): a turn that starts while those Enters still come belongs to the notice.
+      const seen = d?.retrying ? { ...d, at } : d;
+      if (!agentDrivenAfterTurnStart(was, seen, at)) agentDriven.delete(sessionId);
       else if (d && !d.continues) agentDriven.set(sessionId, d.task);
       deliveries.delete(sessionId);
       draft.delete(sessionId);
       deferred.delete(sessionId);
     },
     /**
-     * A finish that should not notify the user: the session did a task another agent gave it,
+     * A finish that should not notify the user: the agent did a task another agent gave it,
      * or it waits for an answer (then it notifies once the agents it waits for are done).
      */
     quietFinish(sessionId: string, next: Status): boolean {
-      if (next !== "done") return false;
-      const s = sessionById(sessionId);
-      if (!s || !deps.getState().projects.find(p => p.id === s.projectId)?.agentMessaging) return false;
+      if (next !== "done" || !isAgent(sessionById(sessionId))) return false;
       if (agentDriven.has(sessionId)) return true;
-      if (!awaiting(sessionId, Date.now())) return false;
+      if (!awaiting(sessionId, now())) return false;
       deferred.add(sessionId);
       schedule();
       return true;

@@ -33,8 +33,6 @@ export interface Project {
   pinned?: boolean;
   /** Priečinok je Git worktree vytvorený z appky; pri odstránení projektu ponúkne zmazať aj ten. */
   worktree?: boolean;
-  /** SPIKE: agents in this project get Desk's messaging tools (MCP) at launch. */
-  agentMessaging?: boolean;
   /** Agent profiles of this project (name, role, rules, provider). */
   agentProfiles?: AgentProfile[];
 }
@@ -84,8 +82,6 @@ export interface Session {
   hidden?: boolean;
   /** Používateľ ju ručne označil ako neprečítanú; zruší sa pri otvorení. */
   markedUnread?: boolean;
-  /** SPIKE: what the user wants this agent to do in the project; other agents see it (agent messaging). */
-  role?: string;
   /** Profile (of the session's own project) this session runs as. */
   agentProfileId?: string;
   exitCode?: number | null;
@@ -261,7 +257,7 @@ export function parseState(raw: string | null | undefined): { state: PersistedSt
         if (profile && !profiles.some((x) => x.id === profile.id) && !profileNameTaken(profiles, profile.name)) profiles.push(profile);
       }
       state.projects.push({ id: p.id, name: p.name, path: p.path, collapsed: p.collapsed === true, pinned: p.pinned === true,
-        ...(p.worktree === true ? { worktree: true } : {}), ...(p.agentMessaging === true ? { agentMessaging: true } : {}),
+        ...(p.worktree === true ? { worktree: true } : {}),
         ...(profiles.length ? { agentProfiles: profiles } : {}) });
     } else dropped++;
   }
@@ -300,7 +296,6 @@ export function parseState(raw: string | null | undefined): { state: PersistedSt
         interrupted: s.interrupted === true,
         hidden: s.hidden === true,
         markedUnread: s.markedUnread === true || undefined,
-        ...(normalizeRole(s.role) ? { role: normalizeRole(s.role) } : {}),
         ...(agentProfileIdFits(state, s) ? { agentProfileId: s.agentProfileId as string } : {}),
         exitCode: typeof s.exitCode === "number" && Number.isInteger(s.exitCode) ? s.exitCode : undefined,
         lastStartAt: typeof s.lastStartAt === "number" ? s.lastStartAt : undefined,
@@ -595,7 +590,7 @@ export function renameSession(state: PersistedState, id: string, title: string):
 
 export const ROLE_MAX = 200;
 
-/** SPIKE: a session role is one line of the user's words; empty means none. */
+/** A profile role is one line of the user's words; empty means none. */
 export function normalizeRole(value: unknown): string | undefined {
   if (typeof value !== "string") return undefined;
   const role = value.replace(/\s+/g, " ").trim().slice(0, ROLE_MAX).trim();

@@ -218,7 +218,7 @@ function pushAttention(s: Session, status: Status) {
   void remote.pushToPhones({ title: `${statusLabel(status)} · ${s.title}`, body: `${p?.name ?? ""} · ${PROVIDER_LABEL[s.provider]}`, id: s.id }, status === "needs-you");
 }
 
-/** SPIKE: a finish agent messaging held back until the agents this session waited for were done. */
+/** A finish agent messaging held back until the agents this session waited for were done. */
 function announceFinished(id: string) {
   const s = session(id);
   if (!s) return;
@@ -751,10 +751,10 @@ const sidebar = createSidebar({
   showChanges: showProjectChanges, newWorktree,
   hasTurn: s => state.settings.turnChanges && turnBases.has(s.id),
   messaging: {
-    toggle: p => agentMessaging.toggle(p), show: p => agentMessaging.show(p),
+    show: p => agentMessaging.show(p),
     count: id => agentMessaging.count(id), unseen: id => agentMessaging.unseen(id),
-    activity: id => agentMessaging.activity(id), busy: id => agentMessaging.busy(id), stop: p => agentMessaging.stop(p),
-    editRole: s => agentMessaging.editRole(s),
+    activity: id => agentMessaging.activity(id), busy: id => agentMessaging.busy(id),
+    stop: id => agentMessaging.stop(id), stopped: id => agentMessaging.stopped(id),
   },
 });
 function renderSidebar() { sidebar.render(); updateDockBadge(); }
@@ -788,7 +788,11 @@ const { quickSwitch, showImport, showInfo } = createSessionDialogs({
 });
 
 const { openTemplates } = createTemplates({ getState: () => state, runtimes, modal, save, toast, submit });
-const agentMessaging = createAgentMessaging({ getState: () => state, runtimes, statusOf, modal, select, save, renderSidebar, toast, announceFinished });
+const agentMessaging = createAgentMessaging({
+  getState: () => state, runtimes, statusOf, modal, select, save, renderSidebar, toast, announceFinished, submit,
+  write: (id, data) => call("pty_write", { id, data }),
+  reply: (requestId, result) => call("agent_tool_reply", { requestId, result }),
+});
 
 /** Prepne jazyk bez reštartu: statické texty, zoznam, hlavičky terminálov a vyhľadávania. */
 function applyLanguage() {

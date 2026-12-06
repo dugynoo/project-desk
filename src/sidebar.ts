@@ -1,7 +1,7 @@
 import { $, el, iconButton, onNextFrame } from "./dom.ts";
 import { createBranches } from "./branches.ts";
 import { openSessionMenu, openActionMenu, type MenuAction } from "./session-menu.ts";
-import { ATTENTION, folderName, moveProject, moveSession, orderedProjects, railSessions, sessionsOf, PROVIDER_LABEL,
+import { agentProfile, ATTENTION, folderName, moveProject, moveSession, orderedProjects, railSessions, sessionsOf, PROVIDER_LABEL,
   type PersistedState, type Project, type Provider, type Session, type Status } from "./model.ts";
 import { t } from "./i18n.ts";
 
@@ -51,11 +51,11 @@ interface SidebarDependencies {
   showChanges(project: Project, session?: Session): void;
   hasTurn(session: Session): boolean;
   newWorktree(project: Project): void;
-  /** SPIKE: agent messaging. */
+  /** Messages between agents (sessions with a profile) of a project. */
   messaging: {
-    toggle(project: Project): void; show(project: Project): void; count(projectId: string): number; unseen(sessionId: string): number;
+    show(project: Project): void; count(projectId: string): number; unseen(sessionId: string): number;
     activity(sessionId: string): { kind: "waits" | "task" | "answer"; text: string; hint: string } | undefined;
-    busy(projectId: string): boolean; stop(project: Project): void; editRole(session: Session): void;
+    busy(projectId: string): boolean; stop(projectId: string): void; stopped(projectId: string): boolean;
   };
 }
 
@@ -366,8 +366,6 @@ export function createSidebar(deps: SidebarDependencies) {
         { label: t("project.rename"), run: () => startProjectRename(p) },
         { label: t("views.save"), run: () => deps.saveView(p) },
         { label: t(p.pinned ? "project.unpin" : "project.pin"), run: () => { p.pinned = !p.pinned; save(); renderSidebar(); } },
-        { label: t(p.agentMessaging ? "messaging.disable" : "messaging.enable"), run: () => deps.messaging.toggle(p) },
-        ...(p.agentMessaging || deps.messaging.count(p.id) ? [{ label: t("messaging.show"), run: () => deps.messaging.show(p) }] : []),
         { label: t("project.remove"), danger: true, separator: true, run: () => void removeProject(p) },
       ], `project-menu-${p.id}`));
       const name = el("span", "name", p.name);
@@ -458,11 +456,6 @@ export function createSidebar(deps: SidebarDependencies) {
             sub.append(mark);
           }
           body.append(sub);
-          if (s.role) {
-            const role = el("div", "sub messaging-role", s.role);
-            role.title = s.role;
-            body.append(role);
-          }
           const exchange = deps.messaging.activity(s.id);
           if (exchange) {
             const line = el("div", `sub messaging-activity ${exchange.kind}`, exchange.text);
@@ -476,7 +469,6 @@ export function createSidebar(deps: SidebarDependencies) {
           }
           const sessionActions = () => [
             { label: t("session.rename"), run: () => startRename(s) },
-            ...(s.provider !== "shell" && (p.agentMessaging || s.role) ? [{ label: t("messaging.role"), run: () => deps.messaging.editRole(s) }] : []),
             { label: t("session.info"), run: () => showInfo(s) },
             ...(deps.hasTurn(s) ? [{ label: t("session.turnChanges"), run: () => deps.showChanges(p, s) }] : []),
             { label: t(isUnread ? "session.markRead" : "session.markUnread"), run: () => isUnread ? markRead(s.id) : markUnread(s.id) },
@@ -506,7 +498,9 @@ export function createSidebar(deps: SidebarDependencies) {
           toggle.onclick = () => { if (open) showHidden.delete(p.id); else showHidden.add(p.id); renderSidebar(); };
           box.append(toggle);
         }
-        if (!attentionOnly && p.agentMessaging) {
+        // The messages row: projects with an agent or with messages in this run.
+        if (!attentionOnly && (deps.messaging.count(p.id) > 0
+          || getState().sessions.some(x => x.projectId === p.id && agentProfile(getState(), x) !== undefined))) {
           const feed = el("button", "hidden-toggle", t("messaging.row", { n: deps.messaging.count(p.id) }));
           feed.dataset.focusId = `messaging-${p.id}`;
           feed.onclick = () => deps.messaging.show(p);
@@ -515,7 +509,7 @@ export function createSidebar(deps: SidebarDependencies) {
             const stop = el("button", "hidden-toggle messaging-stop", t("messaging.stop"));
             stop.title = t("messaging.stopHint");
             stop.dataset.focusId = `messaging-stop-${p.id}`;
-            stop.onclick = () => deps.messaging.stop(p);
+            stop.onclick = () => deps.messaging.stop(p.id);
             box.append(stop);
           }
         }

@@ -17,12 +17,13 @@ interface Dependencies {
  * Sends text to an agent as one prompt: paste, Enter after the agent's delay, and further Enters
  * while a slow-paste agent has not started its turn (see `shouldRetrySubmit`).
  * `typed`: write the text as keystrokes instead of a paste, so a slash command is recognised.
+ * `onEntered`: called once the first Enter is written, before any retry; a missing session never calls it.
  */
 export function createSubmitter(deps: Dependencies) {
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>(r => setTimeout(r, ms)));
   const now = deps.now ?? Date.now;
 
-  return async function submit(id: string, text: string, typed = false): Promise<void> {
+  return async function submit(id: string, text: string, typed = false, onEntered?: () => void): Promise<void> {
     const s = deps.session(id);
     if (!s) return;
     const started = now();
@@ -32,6 +33,7 @@ export function createSubmitter(deps: Dependencies) {
       await sleep(submitDelayMs(s.provider, text));
     }
     await deps.write(id, "\r");
+    onEntered?.();
     if (!text) return;
     for (const wait of SUBMIT_RETRY_DELAYS_MS) {
       await sleep(wait);

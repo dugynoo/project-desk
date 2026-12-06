@@ -1,8 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  agentDrivenAfterTurnStart, answerStatus, awaitingReply, checkReply, continuesOwnTask, endsChain, formatInbox, holdReason, MAX_REPLIES,
-  newMessageId, parseSendArgs, resolveTarget, type AgentMessage,
+  agentDrivenAfterTurnStart, agentRulesText, answerStatus, awaitingReply, checkReply, continuesOwnTask, endsChain, formatInbox, holdReason,
+  instructionsText, MAX_REPLIES, newMessageId, NO_TOOLS_TEXT, NOT_AGENT_TEXT, parseSendArgs, resolveTarget, STOPPED_TEXT,
+  type AgentInfo, type AgentMessage,
 } from "./agent-messaging-rules.ts";
 import type { Session } from "./model.ts";
 
@@ -47,13 +48,16 @@ test("only a final answer ends a chain", () => {
   assert.equal(endsChain({ replyTo: undefined, expectsReply: false }), false);
 });
 
+const own = { title: "Reviewer", role: "Reviewer: reviews changes", rules: "Never edit code.\nRun the tests." };
+const info = (id: string, title: string, role?: string): AgentInfo => ({ id, title, provider: "claude", ...(role ? { role } : {}) });
+
 test("the inbox tells how to answer each kind of message", () => {
-  const sender = (id: string) => (id === "a" ? session("a", "Implementer") : undefined);
+  const sender = (id: string) => (id === "a" ? info("a", "Implementer") : undefined);
   const out = formatInbox([
     msg({ id: "req1" }),
     msg({ id: "inf1", expectsReply: false }),
     msg({ id: "ans1", replyTo: "q0", expectsReply: false }),
-  ], sender);
+  ], sender, own);
   assert.match(out, /Message req1 from "Implementer" \(claude, session a\)/);
   assert.match(out, /reply_to "req1", expects_reply false\. Answer in three lines: Status: done \| partial \| blocked/);
   assert.match(out, /Information only/);
@@ -116,11 +120,29 @@ test("a cancelled request is not awaited", () => {
   assert.equal(awaitingReply([msg({ id: "req", cancelled: true })], "a", 1, () => true), false);
 });
 
-test("the inbox shows the sender's role and the reader's own role", () => {
-  const sender = () => ({ ...session("a", "Implementer"), role: "writes code" });
-  const out = formatInbox([msg({ id: "req1" })], sender, "reviews only, never edits");
-  assert.match(out, /from "Implementer" \(claude, session a, role: writes code\)/);
-  assert.match(out, /Your role in this project, set by the user: reviews only, never edits\. Work/);
-  assert.match(formatInbox([msg({ id: "req1" })], sender, "Reviewer."), /set by the user: Reviewer\. Work/);
-  assert.doesNotMatch(formatInbox([msg({ id: "req1" })], () => session("a", "Implementer")), /role/i);
+test("formatInbox ends with the reader's role and rules", () => {
+  const out = formatInbox([msg({ id: "req1", text: "Check foo.ts" })], () => info("a", "Implementer", "writes code"), own);
+  assert.match(out, /Message req1 from "Implementer" \(claude, session a, role: writes code\)/);
+  assert.doesNotMatch(formatInbox([msg({ id: "req1" })], () => info("a", "Implementer"), own), /session a, role/);
+  const footer = out.slice(out.indexOf("Check foo.ts"));
+  assert.match(footer, /Your role, set by the user: Reviewer: reviews changes\. Work within it/);
+  assert.match(footer, /Never edit code\.\nRun the tests\./);
+  assert.match(footer, /Never hand a task back/);
+  assert.ok(out.indexOf("Never edit code.") < out.indexOf("Never hand a task back"), "the shared rules come last");
+  assert.match(formatInbox([], () => undefined, own), /^No new messages\.\n\n[\s\S]*Never edit code\.[\s\S]*Never hand a task back/);
+  assert.equal(agentRulesText({ ...own, role: "Reviewer.", rules: "" }).includes("Reviewer.."), false);
+  assert.doesNotMatch(agentRulesText({ ...own, rules: "" }), /Your rules/);
+});
+
+test("instructions explain notices, then the agent's own role and rules, then the shared rules", () => {
+  const text = instructionsText(own);
+  assert.match(text, /\[Project Desk\] New message from agent[\s\S]*read_messages/);
+  assert.match(text, /You are the agent "Reviewer"/);
+  assert.ok(text.indexOf("read_messages") < text.indexOf("Never edit code.") && text.indexOf("Never edit code.") < text.indexOf("Never hand a task back"));
+});
+
+test("refusals say why and what to do", () => {
+  assert.match(NOT_AGENT_TEXT, /not a Project Desk agent[\s\S]*Agent profile…/);
+  assert.match(NO_TOOLS_TEXT("Reviewer"), /"Reviewer"[\s\S]*restart/);
+  assert.match(STOPPED_TEXT, /stopped/);
 });
