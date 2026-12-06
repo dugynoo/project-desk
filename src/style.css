@@ -273,7 +273,7 @@ button.icon.on { color: var(--accent); }
 .agent-option { display: flex; align-items: baseline; gap: 8px; padding: 6px 10px; border-radius: 5px; cursor: pointer; }
 .agent-option:hover { background: var(--panel-2); }
 .agent-option[aria-selected="true"] { background: var(--panel-2); box-shadow: inset 2px 0 0 var(--accent); }
-.agent-option > span, .agent-copy-option > span, .agent-radio > span { flex: none; max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agent-option > span, .agent-copy-option > span, .agent-radio > span:not(:last-child) { flex: none; max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .agent-option small, .agent-radio small, .agent-copy-option small { min-width: 0; margin-left: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 11px; }
 .agent-separator { height: 1px; margin: 4px 2px; background: var(--line); }
 .agents-modal .agent-picker button.link { display: block; width: 100%; padding: 6px 10px; font-size: 13px; }
@@ -283,9 +283,9 @@ button.icon.on { color: var(--accent); }
 .agent-preview .agent-label { margin: 0; }
 .agent-preview .agent-role { margin: 2px 0 8px; color: var(--text); }
 .agent-rules { max-height: 24vh; margin: 4px 0 0; padding: 8px; overflow: auto; border-radius: 5px; background: var(--bg); font: 12px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
-.agent-row { display: flex; flex-wrap: wrap; gap: 16px; }
+.agent-row { display: flex; flex-wrap: wrap; gap: 16px; padding-top: 12px; }
 .agent-row > * { flex: 1 1 200px; min-width: 0; }
-.agent-row label { margin-top: 12px; }
+.agent-row label, .agent-row .agent-radios legend { margin-top: 0; }
 .agent-radios { min-width: 0; margin: 0; padding: 0; border: 0; }
 .agent-radio-options { display: flex; flex-wrap: wrap; gap: 14px; padding-top: 4px; }
 .modal label.agent-radio { display: flex; align-items: center; gap: 6px; min-width: 0; margin: 0; color: var(--text); font-size: 13px; cursor: pointer; }
