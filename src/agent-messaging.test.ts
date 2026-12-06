@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createAgentMessaging } from "./agent-messaging.ts";
-import { NOT_AGENT_TEXT, STOPPED_TEXT } from "./agent-messaging-rules.ts";
+import { instructionsText, NOT_AGENT_TEXT, rulesNotice, rulesNoticeNeeded, STOPPED_TEXT } from "./agent-messaging-rules.ts";
 import { createSubmitter } from "./submit.ts";
 import { emptyState, type Provider, type Session, type Status } from "./model.ts";
 import type { AgentToolRequest } from "./ipc.ts";
@@ -410,6 +410,191 @@ test("an agent whose CLI exited is not running: nothing is typed into its shell"
   assert.equal(submits.length, 0);
   // The exited agent cannot answer, so its sender's finish is not held.
   assert.equal(m.quietFinish("b", "done"), false);
+});
+
+/** Gives the profile rules of `length` characters (the editor allows up to 4000). */
+function setRules(state: ReturnType<typeof harness>["state"], profileId: string, length: number) {
+  state.projects[0].agentProfiles!.find(x => x.id === profileId)!.rules = "Pravidlo.".repeat(length).slice(0, length);
+}
+const instructionsOf = (state: ReturnType<typeof harness>["state"], id: string) => {
+  const s = state.sessions.find(x => x.id === id)!;
+  const profile = state.projects[0].agentProfiles!.find(x => x.id === s.agentProfileId)!;
+  return instructionsText({ title: s.title, role: profile.role, rules: profile.rules });
+};
+/** Lets a typed notice settle (the submitter's promise). */
+const tick = () => new Promise(resolve => setImmediate(resolve));
+
+test("rules notice is typed once per start for providers that cut instructions short", async () => {
+  const { m, state, status, submits, advance } = harness();
+  setRules(state, IMPLEMENTER, 4000);
+  status.a = "starting";
+  m.sessionStarted("a");
+  m.statusChanged();
+  assert.equal(submits.length, 0, "it waits while the agent starts");
+  status.a = "idle";
+  m.statusChanged();
+  assert.deepEqual(submits, [{ id: "a", text: rulesNotice("Implementer") }]);
+  await tick();
+  m.statusChanged();
+  advance(10_000);
+  m.statusChanged();
+  assert.equal(submits.length, 1, "one notice per start");
+  // Restarted in this app run with the same rules: its conversation already has them.
+  m.sessionStarted("a");
+  advance(10_000);
+  assert.equal(submits.length, 1);
+});
+
+test("rules notice after a rules change waits until the agent is free", async () => {
+  const { m, state, status, submits, advance } = harness();
+  status.a = "working";
+  setRules(state, IMPLEMENTER, 4000);
+  m.rulesChanged(IMPLEMENTER);
+  advance(10_000);
+  assert.equal(submits.length, 0, "not typed into a working agent");
+  status.a = "done";
+  m.statusChanged();
+  assert.deepEqual(submits, [{ id: "a", text: rulesNotice("Implementer") }]);
+  await tick();
+  // Saved again unchanged: the agent has these rules.
+  m.rulesChanged(IMPLEMENTER);
+  advance(10_000);
+  assert.equal(submits.length, 1);
+  // Changed again: one more notice.
+  setRules(state, IMPLEMENTER, 3999);
+  m.rulesChanged(IMPLEMENTER);
+  advance(10_000);
+  assert.equal(submits.length, 2);
+});
+
+test("short rules and instructions a Codex agent keeps get no rules notice", () => {
+  const { m, state, submits, advance } = harness();
+  m.sessionStarted("a");
+  m.rulesChanged(IMPLEMENTER);
+  // About 5,000 characters: Claude Code would cut them, Codex keeps them.
+  setRules(state, REVIEWER, 4000);
+  const codex = instructionsOf(state, "b");
+  assert.ok(codex.length > 4800 && rulesNoticeNeeded("claude", codex) && !rulesNoticeNeeded("codex", codex), String(codex.length));
+  m.sessionStarted("b");
+  m.rulesChanged(REVIEWER);
+  m.statusChanged();
+  advance(10_000);
+  assert.equal(submits.length, 0);
+});
+
+test("the rules notice never goes to a session that is not a running agent with tools", () => {
+  const { m, state, runtimes, status, submits, advance } = harness();
+  setRules(state, IMPLEMENTER, 4000);
+  // A classic session.
+  m.sessionStarted("c");
+  // An agent without the messaging tools could not read its rules with them.
+  runtimes.get("a")!.messagingTools = false;
+  m.sessionStarted("a");
+  advance(10_000);
+  assert.equal(submits.length, 0);
+  // An agent whose CLI exited: only its shell is left.
+  runtimes.get("a")!.messagingTools = true;
+  status.a = "agent-exited";
+  m.sessionStarted("a");
+  m.rulesChanged(IMPLEMENTER);
+  advance(10_000);
+  assert.equal(submits.length, 0);
+  // The profile is removed while the notice waits.
+  status.a = "working";
+  m.sessionStarted("a");
+  delete state.sessions.find(s => s.id === "a")!.agentProfileId;
+  status.a = "done";
+  m.statusChanged();
+  advance(10_000);
+  assert.equal(submits.length, 0);
+});
+
+test("the turn the rules notice starts is the agent's own setup", async () => {
+  const { m, state, status, submits, advance } = harness();
+  setRules(state, IMPLEMENTER, 4000);
+  m.sessionStarted("a");
+  m.statusChanged();
+  assert.equal(submits.length, 1);
+  assert.equal(m.busy("p"), false, "typing it is no exchange between agents");
+  await tick();
+  advance(1000);
+  status.a = "working";
+  m.turnStarted("a");
+  assert.equal(m.busy("p"), false, "no Stop agents for reading the rules");
+  assert.equal(m.activity("a"), undefined);
+  status.a = "done";
+  assert.equal(m.quietFinish("a", "done"), true, "its finish does not notify");
+  m.userInput("a");
+  advance(6000);
+  status.a = "working";
+  m.turnStarted("a");
+  status.a = "done";
+  assert.equal(m.quietFinish("a", "done"), false, "a turn the user started is the user's");
+});
+
+test("read_messages gives the agent its rules, so a waiting rules notice is dropped", async () => {
+  const { m, state, status, submits, advance } = harness();
+  setRules(state, IMPLEMENTER, 4000);
+  status.a = "working";
+  m.sessionStarted("a");
+  const read = await m.request(req("a", "read_messages"));
+  assert.match(read.text, /Pravidlo\./);
+  status.a = "done";
+  m.statusChanged();
+  advance(10_000);
+  assert.equal(submits.length, 0);
+});
+
+test("a message notice goes before the rules notice; its read_messages brings the rules", async () => {
+  const { m, state, status, submits, advance } = harness();
+  setRules(state, IMPLEMENTER, 4000);
+  status.a = "starting";
+  m.sessionStarted("a");
+  assert.match((await m.request(send("b", "a"))).text, /waits/);
+  status.a = "idle";
+  m.statusChanged();
+  assert.deepEqual(submits.map(s => s.text), ["[Project Desk] New message from agent \"Reviewer\" (codex). Read it with the Project Desk read_messages tool."]);
+  await m.request(req("a", "read_messages"));
+  await tick();
+  advance(10_000);
+  assert.equal(submits.length, 1);
+});
+
+test("Stop cancels a waiting rules notice; a start after it still gets one", () => {
+  const { m, state, status, submits, advance } = harness();
+  setRules(state, IMPLEMENTER, 4000);
+  status.a = "working";
+  m.rulesChanged(IMPLEMENTER);
+  m.stop("p");
+  status.a = "done";
+  m.statusChanged();
+  advance(10_000);
+  assert.equal(submits.length, 0, "nothing typed into the stopped project's agents");
+  // The user restarts the agent: the notice is the app's own, not a message between agents.
+  m.sessionStarted("a");
+  m.statusChanged();
+  assert.deepEqual(submits.map(s => s.text), [rulesNotice("Implementer")]);
+  assert.equal(m.stopped("p"), true);
+});
+
+test("a failed rules notice is not counted as delivered", async () => {
+  let fail = true;
+  let attempts = 0;
+  const typed: string[] = [];
+  const { m, state, advance } = harness({
+    submit: async (id, _text, _typed, onEntered) => { attempts++; if (fail) return; typed.push(id); onEntered?.(); },
+  });
+  setRules(state, IMPLEMENTER, 4000);
+  m.sessionStarted("a");
+  m.statusChanged();
+  assert.equal(attempts, 1);
+  await tick();
+  fail = false;
+  advance(10_000);
+  assert.equal(attempts, 1, "not retried in this start");
+  m.sessionStarted("a");
+  m.statusChanged();
+  assert.deepEqual(typed, ["a"], "the next start tries again");
 });
 
 test("a failed notice removes only its own message, also after the log was trimmed", async () => {

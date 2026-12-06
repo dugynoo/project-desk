@@ -2,8 +2,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   agentDrivenAfterTurnStart, agentRulesText, answerStatus, awaitingReply, checkReply, continuesOwnTask, endsChain, formatInbox, holdReason,
-  instructionsText, MAX_REPLIES, newMessageId, NO_TOOLS_TEXT, NOT_AGENT_TEXT, parseSendArgs, resolveTarget, STOPPED_TEXT,
-  type AgentInfo, type AgentMessage,
+  instructionsText, INSTRUCTIONS_SAFE, MAX_REPLIES, messageNotice, newMessageId, NO_TOOLS_TEXT, NOT_AGENT_TEXT, parseSendArgs, resolveTarget,
+  rulesNotice, rulesNoticeNeeded, STOPPED_TEXT, type AgentInfo, type AgentMessage,
 } from "./agent-messaging-rules.ts";
 import type { Session } from "./model.ts";
 
@@ -143,6 +143,32 @@ test("instructions explain notices, then the shared rules, then the agent's own 
     .map(part => text.indexOf(part));
   assert.ok(order.every(i => i >= 0), String(order));
   assert.deepEqual(order, [...order].sort((x, y) => x - y), String(order));
+});
+
+test("instructions say first how to get them in full when a client cuts them short", () => {
+  const text = instructionsText({ ...own, rules: "x".repeat(4000) });
+  const hint = text.indexOf("If these instructions look cut off, call read_messages");
+  assert.ok(hint >= 0 && hint < 200, String(hint));
+  assert.ok(text.indexOf("[Project Desk] New message from agent") > hint, "the hint comes before the rest of the intro");
+});
+
+test("the rules notice is needed only past what the provider's CLI keeps", () => {
+  assert.deepEqual(INSTRUCTIONS_SAFE, { claude: 3900, codex: 5300 });
+  assert.equal(rulesNoticeNeeded("claude", "x".repeat(3900)), false);
+  assert.equal(rulesNoticeNeeded("claude", "x".repeat(3901)), true);
+  assert.equal(rulesNoticeNeeded("codex", "x".repeat(5300)), false);
+  assert.equal(rulesNoticeNeeded("codex", "x".repeat(5301)), true);
+  assert.equal(rulesNoticeNeeded("claude", instructionsText(own)), false, "a short profile");
+});
+
+test("the rules notice carries only the agent's name, shortened like a message notice", () => {
+  assert.equal(rulesNotice("Reviewer"),
+    "[Project Desk] You are the agent \"Reviewer\" in this project. Read your role and rules with the Project Desk read_messages tool.");
+  const long = "N".repeat(41);
+  const name = `${"N".repeat(39)}…`;
+  assert.equal(rulesNotice(long), `[Project Desk] You are the agent "${name}" in this project. Read your role and rules with the Project Desk read_messages tool.`);
+  assert.ok(messageNotice({ title: long, provider: "claude" }).includes(`"${name}"`));
+  assert.equal(rulesNotice("N".repeat(40)).includes(`"${"N".repeat(40)}"`), true);
 });
 
 test("refusals say why and what to do", () => {

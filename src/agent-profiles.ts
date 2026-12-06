@@ -15,6 +15,8 @@ interface Dependencies {
   save(): void;
   /** Also tells agent messaging: a change here can turn a session into an agent or back. */
   renderSidebar(): void;
+  /** A profile was saved: its running agents may need to read the new rules. */
+  rulesChanged(profileId: string): void;
   toast(message: string, info?: boolean): void;
   providerIcons: Record<Provider, string>;
   isWindows(): boolean;
@@ -255,6 +257,7 @@ export function createAgentProfiles(deps: Dependencies) {
           profiles.push(saved);
         }
         save();
+        deps.rulesChanged(saved.id);
         renderSidebar();
         close();
         done?.(saved);

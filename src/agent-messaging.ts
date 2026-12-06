@@ -11,7 +11,8 @@ import { agentProfile, isUuid, type PersistedState, type Project, type Session, 
 import {
   agentDrivenAfterTurnStart, answerStatus, awaitingReply, checkReply, continuesOwnTask, DELIVERY_GRACE_MS, endsChain, formatInbox,
   HOLD_TEXT, holdReason, instructionsText, MAX_UNATTENDED, messageNotice, newMessageId, NO_TOOLS_TEXT, NOT_AGENT_TEXT, openRequests,
-  parseSendArgs, resolveTarget, STOPPED_TEXT, unattendedLimitText, type AgentInfo, type AgentMessage, type HoldReason,
+  parseSendArgs, resolveTarget, rulesNotice, rulesNoticeNeeded, STOPPED_TEXT, unattendedLimitText, type AgentInfo, type AgentMessage,
+  type HoldReason,
 } from "./agent-messaging-rules.ts";
 
 interface Dependencies {
@@ -36,8 +37,11 @@ interface Dependencies {
   timer?(fn: () => void, ms: number): void;
 }
 
-/** A notice typed into a session. `at`: its first Enter, then the submitter's last one. */
-interface Delivery { at: number; continues: boolean; task: string }
+/**
+ * A notice typed into a session. `at`: its first Enter, then the submitter's last one.
+ * `task`: the message it brings to do; none for the rules notice, which is the app's own setup.
+ */
+interface Delivery { at: number; continues: boolean; task?: string }
 
 const MAX_LOG = 300;
 /** Loop guard: two agents answering each other forever would burn both allowances. */
@@ -72,7 +76,7 @@ export function createAgentMessaging(deps: Dependencies) {
   /** Sessions with unread messages whose notice waits until the agent is free; value = latest sender. */
   const pending = new Map<string, string>();
   /** Notice being typed: from the paste until the submitter's last Enter, so notices never overlap. */
-  const delivering = new Set<string>();
+  const delivering = new Map<string, Delivery>();
   /** Last notice typed into a session (after its first Enter). */
   const deliveries = new Map<string, Delivery>();
   /** Sessions working on a task another agent gave them (value = that message): their finishes do not notify the user. */
@@ -84,6 +88,15 @@ export function createAgentMessaging(deps: Dependencies) {
   const lastTyped = new Map<string, number>();
   /** Typed since the agent's last turn start: possibly a half-written prompt in its input. */
   const draft = new Set<string>();
+  /** Agents whose CLI cut their instructions short; the rules notice waits until they are free. */
+  const rulesPending = new Set<string>();
+  /**
+   * Instructions each agent last got in full (from the rules notice or read_messages). Only in
+   * memory: after a restart of the app a resumed agent is told again.
+   */
+  const rulesDelivered = new Map<string, string>();
+  /** Sessions whose current turn the rules notice started: the agent's own setup, not the user's. */
+  const setupTurns = new Set<string>();
   let scheduled = false;
 
   const sessionById = (id: string) => deps.getState().sessions.find(s => s.id === id);
@@ -94,6 +107,24 @@ export function createAgentMessaging(deps: Dependencies) {
    * typed into the shell; Codex reports no exit, so an exited Codex still counts as running.
    */
   const running = (id: string) => deps.runtimes.get(id)?.running === true && deps.statusOf(id) !== "agent-exited";
+  const hasTools = (id: string) => deps.runtimes.get(id)?.messagingTools === true;
+
+  /**
+   * The agent's current instructions when its CLI cuts them short and it has not read them in full
+   * yet; undefined when it needs no rules notice.
+   */
+  function rulesToTell(s: Session): string | undefined {
+    const profile = agentProfile(deps.getState(), s);
+    if (!profile || (s.provider !== "claude" && s.provider !== "codex")) return undefined;
+    const text = instructionsText({ title: s.title, role: profile.role, rules: profile.rules });
+    return rulesNoticeNeeded(s.provider, text) && rulesDelivered.get(s.id) !== text ? text : undefined;
+  }
+
+  /** Marks or unmarks the agent for the rules notice; only a running agent with the tools can read them. */
+  function markRules(s: Session) {
+    if (running(s.id) && hasTools(s.id) && rulesToTell(s) !== undefined) rulesPending.add(s.id);
+    else rulesPending.delete(s.id);
+  }
 
   function cancel(messages: readonly AgentMessage[]) {
     for (const m of messages) if (!m.read) { m.read = true; m.cancelled = true; }
@@ -150,31 +181,50 @@ export function createAgentMessaging(deps: Dependencies) {
     if (!from) return Promise.resolve(true);
     const task = [...inbox].reverse().find(m => m.expectsReply) ?? inbox[inbox.length - 1];
     const delivery: Delivery = { at: 0, continues: continuesOwnTask(log, inbox), task: task.id };
-    delivering.add(target.id);
+    return typeNotice(target, messageNotice(from), delivery, () => {}, () => cancel(inbox));
+  }
+
+  /**
+   * Types one notice with the shared submitter. `entered` runs at the first Enter, `failed` when
+   * nothing reached the terminal. Resolves true at the first Enter (the submitter's further Enters
+   * go on in the background: a tool call must not wait for them) and false after a failed write.
+   */
+  function typeNotice(target: Session, text: string, delivery: Delivery, entered: () => void, failed: () => void): Promise<boolean> {
+    delivering.set(target.id, delivery);
     return new Promise(resolve => {
-      let entered = false;
+      let done = false;
       const onEntered = () => {
-        if (entered) return;
-        entered = true;
+        if (done) return;
+        done = true;
         delivery.at = now();
         deliveries.set(target.id, delivery);
+        entered();
         resolve(true);
       };
       const settled = () => {
         delivering.delete(target.id);
         // The submitter returns right after its last Enter: a slow-paste agent (Codex) may start
         // its turn only then, up to 17.5 s after the first, so the grace window starts here.
-        if (entered) delivery.at = now();
+        if (done) delivery.at = now();
         else {
-          cancel(inbox);
+          failed();
           resolve(false);
         }
         deps.renderSidebar();
         refreshOpen?.();
       };
       // Called right away; a submitter that throws counts as a failed write.
-      new Promise<void>(go => go(deps.submit(target.id, messageNotice(from), false, onEntered))).then(settled, settled);
+      new Promise<void>(go => go(deps.submit(target.id, text, false, onEntered))).then(settled, settled);
     });
+  }
+
+  /**
+   * Tells the agent to read its role and rules with read_messages: one line with only its name.
+   * A failed write is not retried; the next start of the agent or change of its rules tries again.
+   */
+  function deliverRules(target: Session, instructions: string) {
+    rulesPending.delete(target.id);
+    void typeNotice(target, rulesNotice(target.title), { at: 0, continues: false }, () => rulesDelivered.set(target.id, instructions), () => {});
   }
 
   function flush() {
@@ -186,7 +236,7 @@ export function createAgentMessaging(deps: Dependencies) {
       if (!isAgent(target)) { pending.delete(id); continue; }
       // Held until it runs again (restarted, or `/clear` ending and restarting the agent).
       if (!running(id)) continue;
-      if (deps.runtimes.get(id)?.messagingTools !== true) {
+      if (!hasTools(id)) {
         // Restarted without the tools: it could not read them.
         pending.delete(id);
         cancel(log.filter(m => m.toId === id));
@@ -194,6 +244,15 @@ export function createAgentMessaging(deps: Dependencies) {
       }
       if (hold(target, at)) continue;
       void deliver(target).then(() => { deps.renderSidebar(); refreshOpen?.(); });
+    }
+    // After the message notices: the read_messages that one brings gives the agent its rules too.
+    for (const id of [...rulesPending]) {
+      const target = sessionById(id);
+      // Exited, restarted without the tools, no longer an agent or got its rules meanwhile: its next start decides again.
+      const instructions = target && running(id) && hasTools(id) ? rulesToTell(target) : undefined;
+      if (!target || instructions === undefined) { rulesPending.delete(id); continue; }
+      if (hold(target, at)) continue;
+      deliverRules(target, instructions);
     }
     for (const id of [...deferred]) {
       const status = deps.statusOf(id);
@@ -206,7 +265,7 @@ export function createAgentMessaging(deps: Dependencies) {
   }
 
   function schedule() {
-    if (scheduled || (!pending.size && !deferred.size)) return;
+    if (scheduled || (!pending.size && !deferred.size && !rulesPending.size)) return;
     scheduled = true;
     timer(() => { scheduled = false; flush(); }, FLUSH_MS);
   }
@@ -229,6 +288,9 @@ export function createAgentMessaging(deps: Dependencies) {
       const inbox = log.filter(m => m.toId === from.id && !m.read);
       for (const m of inbox) m.read = true;
       if (inbox.length) refreshOpen?.();
+      // The answer ends with the reader's full role and rules.
+      rulesDelivered.set(from.id, instructionsText(reader));
+      rulesPending.delete(from.id);
       const sender = (id: string): AgentInfo | undefined => {
         const s = state.sessions.find(x => x.id === id);
         if (!s) return undefined;
@@ -244,7 +306,7 @@ export function createAgentMessaging(deps: Dependencies) {
         sessions: agents.map(({ s, profile }) => {
           return {
             id: s.id, name: s.title, provider: s.provider, profile: profile.name, role: profile.role, status: deps.statusOf(s.id),
-            running: running(s.id), messages: deps.runtimes.get(s.id)?.messagingTools === true, ...(s.id === from.id ? { you: true } : {}),
+            running: running(s.id), messages: hasTools(s.id), ...(s.id === from.id ? { you: true } : {}),
           };
         }),
       }, null, 2));
@@ -268,7 +330,7 @@ export function createAgentMessaging(deps: Dependencies) {
       return fail(`Message limit reached (${RATE_COUNT} per 10 minutes in this project). Stop and report to the user.`);
     }
     if (!running(target.id)) return fail(`"${target.title}" is not running. Ask the user to start it.`);
-    if (deps.runtimes.get(target.id)?.messagingTools !== true) return fail(NO_TOOLS_TEXT(target.title));
+    if (!hasTools(target.id)) return fail(NO_TOOLS_TEXT(target.title));
     // In the inbox before the notice, so an agent that reacts at once finds it.
     const message: AgentMessage = {
       id: newMessageId(log), projectId: p.id, fromId: from.id, toId: target.id, text: args.text, at, expectsReply,
@@ -348,7 +410,8 @@ export function createAgentMessaging(deps: Dependencies) {
   function busy(projectId: string): boolean {
     const ids = deps.getState().sessions.filter(s => s.projectId === projectId).map(s => s.id);
     const at = now();
-    return ids.some(id => pending.has(id) || delivering.has(id) || (agentDriven.has(id) && ACTIVE.has(deps.statusOf(id)))
+    // The rules notice is the app's own setup, not an exchange between agents.
+    return ids.some(id => pending.has(id) || delivering.get(id)?.task !== undefined || (agentDriven.has(id) && ACTIVE.has(deps.statusOf(id)))
       || awaiting(id, at));
   }
 
@@ -367,6 +430,8 @@ export function createAgentMessaging(deps: Dependencies) {
         interrupted++;
       }
       pending.delete(id); deferred.delete(id); agentDriven.delete(id); deliveries.delete(id);
+      // Nothing Desk was about to type goes in after the brake; a later start or rules change tells the agent again.
+      rulesPending.delete(id);
     }
     stoppedProjects.add(projectId);
     deps.renderSidebar();
@@ -454,26 +519,35 @@ export function createAgentMessaging(deps: Dependencies) {
       lastTyped.set(sessionId, now());
       draft.add(sessionId);
       agentDriven.delete(sessionId);
+      setupTurns.delete(sessionId);
       deliveries.delete(sessionId);
       answers.delete(sessionId);
     },
     turnStarted(sessionId: string) {
       const was = agentDriven.has(sessionId);
       const d = deliveries.get(sessionId);
-      if (!agentDrivenAfterTurnStart(was, d, now())) agentDriven.delete(sessionId);
-      else if (d && !d.continues) agentDriven.set(sessionId, d.task);
+      const at = now();
+      if (d && d.task === undefined && at - d.at <= DELIVERY_GRACE_MS) {
+        // The rules notice started it: the agent reads its rules, it does no task.
+        agentDriven.delete(sessionId);
+        setupTurns.add(sessionId);
+      } else {
+        setupTurns.delete(sessionId);
+        if (!agentDrivenAfterTurnStart(was, d, at)) agentDriven.delete(sessionId);
+        else if (d?.task !== undefined && !d.continues) agentDriven.set(sessionId, d.task);
+      }
       deliveries.delete(sessionId);
       draft.delete(sessionId);
       deferred.delete(sessionId);
     },
     /**
-     * A finish that should not notify the user: the agent did a task another agent gave it,
-     * or it waits for an answer (then it notifies once the agents it waits for are done) or for
-     * the turn an answer it got starts.
+     * A finish that should not notify the user: the agent did a task another agent gave it or
+     * read its rules after the rules notice, or it waits for an answer (then it notifies once the
+     * agents it waits for are done) or for the turn an answer it got starts.
      */
     quietFinish(sessionId: string, next: Status): boolean {
       if (next !== "done" || !isAgent(sessionById(sessionId))) return false;
-      if (agentDriven.has(sessionId)) return true;
+      if (agentDriven.has(sessionId) || setupTurns.has(sessionId)) return true;
       const at = now();
       if (!awaiting(sessionId, at) && !answerAhead(sessionId, at)) return false;
       deferred.add(sessionId);
@@ -482,5 +556,20 @@ export function createAgentMessaging(deps: Dependencies) {
     },
     /** A status changed: held notices and held finishes may go now. */
     statusChanged() { flush(); refreshOpen?.(); },
+    /**
+     * The session's process started. An agent whose CLI cuts its instructions short gets the rules
+     * notice once it is free, unless it already read these rules in this run of the app.
+     */
+    sessionStarted(sessionId: string) {
+      const s = sessionById(sessionId);
+      if (s) markRules(s);
+      schedule();
+    },
+    /** A profile was saved: its running agents that cannot see the new rules in full are told to read them. */
+    rulesChanged(profileId: string) {
+      const state = deps.getState();
+      for (const s of state.sessions) if (agentProfile(state, s)?.id === profileId) markRules(s);
+      flush();
+    },
   };
 }

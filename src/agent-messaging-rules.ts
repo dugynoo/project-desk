@@ -3,7 +3,7 @@
  * they can be tested. Every delivered message carries a note that says how to answer it; the hard
  * limits below stop acknowledgement ping-pong and agents that keep each other busy without the user.
  */
-import type { Provider, Session, Status } from "./model.ts";
+import type { AgentProvider, Provider, Session, Status } from "./model.ts";
 
 export interface AgentMessage {
   /** Short id that agents quote in reply_to. */
@@ -43,7 +43,7 @@ export const STOPPED_TEXT = "The user stopped the agents in this project. No mes
 export const NO_TOOLS_TEXT = (name: string) =>
   `"${name}" runs without the Project Desk messaging tools and could not read the message. Ask the user to restart it in Project Desk.`;
 
-const NOTICE_INTRO = "You work with other agent sessions of this Project Desk project. A prompt that starts with \"[Project Desk] New message from agent\" means another agent sent you a message: call read_messages and follow the note under each message. Call list_sessions to see the agents and their roles, and give a task with send_message to the agent whose role fits the work.";
+const NOTICE_INTRO = "You work with other agent sessions of this Project Desk project. If these instructions look cut off, call read_messages: it returns your full role and rules. A prompt that starts with \"[Project Desk] New message from agent\" means another agent sent you a message: call read_messages and follow the note under each message. Call list_sessions to see the agents and their roles, and give a task with send_message to the agent whose role fits the work.";
 
 /** The reader's own role and rules: the user's words, so they guide the agent's work. */
 export function agentRulesText(o: { title: string; role: string; rules: string }): string {
@@ -59,6 +59,17 @@ export function agentRulesText(o: { title: string; role: string; rules: string }
  */
 export function instructionsText(o: { title: string; role: string; rules: string }): string {
   return `${NOTICE_INTRO}\n\n${RULES}\n\n${agentRulesText(o)}`;
+}
+
+/**
+ * Instructions each CLI passes to its model in full, with a margin (probed: Claude Code 2.1.337 cuts
+ * them between 3,930 and 4,500 characters, Codex 0.174.0 keeps 5,400).
+ */
+export const INSTRUCTIONS_SAFE: Record<AgentProvider, number> = { claude: 3900, codex: 5300 };
+
+/** The agent's CLI cuts its instructions short, so it learns its role and rules only from read_messages. */
+export function rulesNoticeNeeded(provider: AgentProvider, instructions: string): boolean {
+  return instructions.length > INSTRUCTIONS_SAFE[provider];
 }
 
 export interface SendArgs { to: string; text: string; replyTo?: string; expectsReply?: boolean }
@@ -110,10 +121,16 @@ export function unattendedLimitText(count: number): string {
   return `Stop: the agents in this project sent ${count} messages to each other since the user last typed. Tell the user what happened so far and wait for them. A final answer (reply_to with expects_reply false) can still be sent.`;
 }
 
+const noticeName = (title: string) => title.length > MAX_NAME_IN_NOTICE ? `${title.slice(0, MAX_NAME_IN_NOTICE - 1)}…` : title;
+
 /** One short line: long pastes are not submitted reliably by every agent. It carries no message text. */
 export function messageNotice(from: Pick<Session, "title" | "provider">): string {
-  const name = from.title.length > MAX_NAME_IN_NOTICE ? `${from.title.slice(0, MAX_NAME_IN_NOTICE - 1)}…` : from.title;
-  return `[Project Desk] New message from agent "${name}" (${from.provider}). Read it with the Project Desk read_messages tool.`;
+  return `[Project Desk] New message from agent "${noticeName(from.title)}" (${from.provider}). Read it with the Project Desk read_messages tool.`;
+}
+
+/** Tells an agent whose CLI cut its instructions short to read them in full. It carries no rules text. */
+export function rulesNotice(name: string): string {
+  return `[Project Desk] You are the agent "${noticeName(name)}" in this project. Read your role and rules with the Project Desk read_messages tool.`;
 }
 
 function howToAnswer(m: AgentMessage): string {

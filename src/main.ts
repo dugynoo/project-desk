@@ -272,7 +272,8 @@ const terminalLifecycle = createTerminalLifecycle({
   isClosing: () => closingWindow, editingId: () => sidebar.editingId(), createRuntime, invoke: call,
   createOutput: () => new Channel<OutputChunk>(), schedule: (callback, delay) => window.setTimeout(callback, delay),
   save, flush: () => saves.flush(), statusOf, setStatus, isWatched, layout, renderSidebar, renderPaneHeads, toast,
-  confirmBox: (...args) => confirmBox(...args), onSpawned: s => agentUpdates.spawned(s),
+  confirmBox: (...args) => confirmBox(...args),
+  onSpawned: s => { agentUpdates.spawned(s); agentMessaging.sessionStarted(s.id); },
 });
 const { start, onExit, closeSession, pauseSession, canPause, forgetRuntime } = terminalLifecycle;
 
@@ -827,6 +828,7 @@ const agentProfiles = createAgentProfiles({
   getState: () => state, modal, confirmBox, save, toast, providerIcons: PROVIDER_ICON, createAgent,
   // Assigning or deleting a profile changes who is an agent; the broker must know at once.
   renderSidebar: () => { renderSidebar(); agentMessaging.statusChanged(); },
+  rulesChanged: id => agentMessaging.rulesChanged(id),
   isWindows: () => info.platform === "windows",
   running: id => runtimes.get(id)?.running === true,
 });
