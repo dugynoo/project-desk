@@ -130,18 +130,28 @@ fn shutdown_defer(app: tauri::AppHandle, id: String) -> bool {
     shutdown::defer(&app, &id)
 }
 
-/// The variable that gives an agent session its messaging tools. A Claude agent's command already
-/// ends with `--mcp-config` naming it, so a config that cannot be written fails the launch instead of
-/// starting Claude with an option error.
+/// The variable that gives an agent session its messaging tools, with a new key for this launch
+/// (in a private file) that becomes the session's only identity at `/agent`. The agent's command
+/// already names the variable, so a config or key that cannot be written fails the launch instead
+/// of starting the agent with an option error.
 fn agent_tools_env(h: &hooks::HookServer, provider: Option<&str>, id: &str) -> Result<Option<(String, String)>, String> {
-    match provider {
-        Some("claude") => hooks::write_mcp_config(&h.mcp_dir, &h.executable, &h.endpoint_path, id)
-            .map(|path| Some((hooks::MCP_CONFIG_ENV.to_owned(), path.to_string_lossy().into_owned())))
-            .map_err(|e| format!("pty.mcpConfigFailed: {e}")),
-        Some("codex") => Ok(hooks::mcp_codex_override(&h.executable, &h.endpoint_path, id)
-            .map(|value| (hooks::CODEX_MCP_ENV.to_owned(), value))),
-        _ => Ok(None),
-    }
+    let failed = |e: String| format!("pty.mcpConfigFailed: {e}");
+    let key = hooks::new_agent_key();
+    let env = match provider {
+        Some("claude") => {
+            let key_file = hooks::write_agent_key(&h.mcp_dir, id, &key).map_err(failed)?;
+            let path = hooks::write_mcp_config(&h.mcp_dir, &h.executable, &h.endpoint_path, id, &key_file).map_err(failed)?;
+            Some((hooks::MCP_CONFIG_ENV.to_owned(), path.to_string_lossy().into_owned()))
+        }
+        Some("codex") if hooks::codex_mcp_supported(&h.executable, &h.endpoint_path) => {
+            let key_file = hooks::write_agent_key(&h.mcp_dir, id, &key).map_err(failed)?;
+            hooks::mcp_codex_override(&h.executable, &h.endpoint_path, &key_file)
+                .map(|value| (hooks::CODEX_MCP_ENV.to_owned(), value))
+        }
+        _ => None,
+    };
+    if env.is_some() { h.agent_keys.insert(id, key); }
+    Ok(env)
 }
 
 #[tauri::command]
@@ -154,7 +164,10 @@ async fn pty_spawn(
     if !std::path::Path::new(&args.cwd).is_dir() {
         return Err(format!("project.missingFolder: {}", args.cwd));
     }
+    // Refused before the agent key is touched: the running launch keeps its tools.
+    if state.pty.is_running(&args.id) { return Err("pty.alreadyRunning".into()); }
     let mut env = vec![(hooks::SESSION_ENV.to_owned(), args.id.clone())];
+    let mut key_issued = false;
     if let Some(h) = &state.hooks {
         if args.provider.as_deref() == Some("antigravity") {
             let home = app.path().home_dir().map_err(error::internal)?;
@@ -165,44 +178,59 @@ async fn pty_spawn(
         env.push((hooks::PORT_ENV.to_owned(), h.port.to_string()));
         env.push((hooks::SETTINGS_ENV.to_owned(), h.settings_path.to_string_lossy().into_owned()));
         env.push((hooks::CODEX_HOOKS_ENV.to_owned(), hooks::codex_hooks_override(&h.executable, Path::new(&args.cwd))));
+        // A new launch ends the previous one's key, also when the session is no longer an agent.
+        h.agent_keys.revoke(&args.id);
         // Agent messaging tools only for sessions the frontend marks as agent sessions.
         if args.agent && uuid::Uuid::parse_str(&args.id).is_ok() {
-            env.extend(agent_tools_env(h, args.provider.as_deref(), &args.id)?);
+            let tools = agent_tools_env(h, args.provider.as_deref(), &args.id)?;
+            key_issued = tools.is_some();
+            env.extend(tools);
         }
     }
-    let prepared = if args.background {
-        if args.provider.as_deref() != Some("claude") || state.hooks.is_none() { return Err("background.unsupportedCommand".into()); }
-        let dir = state.state_file.parent().ok_or_else(|| error::internal("missing state directory"))?.to_owned();
-        let home = app.path().home_dir().map_err(error::internal)?;
-        let id = args.id.clone(); let cwd = PathBuf::from(&args.cwd);
-        let command = args.claude_command.clone().unwrap_or_default();
-        Some(tauri::async_runtime::spawn_blocking(move || background::prepare(&dir, &home, &id, &cwd, &command)).await.map_err(error::internal)??)
-    } else { None };
-    // Codex exits after updating itself; run the same command (and conversation) again.
-    let mut command = args.command;
-    if args.provider.as_deref() == Some("codex") {
-        let shell = args.shell.as_deref().filter(|s| !s.trim().is_empty());
-        if let Some((program, wrapped)) = command.as_deref().and_then(|c| {
-            Some((cli::executable(c, "codex")?.to_owned(), pty::rerun_after_update(c, shell)?))
-        }) {
-            env.push((hooks::CODEX_PROGRAM_ENV.to_owned(), program));
-            command = Some(wrapped);
+    let id = args.id.clone();
+    let launched: Result<Option<background::Prepared>, String> = async {
+        let prepared = if args.background {
+            if args.provider.as_deref() != Some("claude") || state.hooks.is_none() { return Err("background.unsupportedCommand".into()); }
+            let dir = state.state_file.parent().ok_or_else(|| error::internal("missing state directory"))?.to_owned();
+            let home = app.path().home_dir().map_err(error::internal)?;
+            let id = args.id.clone(); let cwd = PathBuf::from(&args.cwd);
+            let command = args.claude_command.clone().unwrap_or_default();
+            Some(tauri::async_runtime::spawn_blocking(move || background::prepare(&dir, &home, &id, &cwd, &command)).await.map_err(error::internal)??)
+        } else { None };
+        // Codex exits after updating itself; run the same command (and conversation) again.
+        let mut command = args.command;
+        if args.provider.as_deref() == Some("codex") {
+            let shell = args.shell.as_deref().filter(|s| !s.trim().is_empty());
+            if let Some((program, wrapped)) = command.as_deref().and_then(|c| {
+                Some((cli::executable(c, "codex")?.to_owned(), pty::rerun_after_update(c, shell)?))
+            }) {
+                env.push((hooks::CODEX_PROGRAM_ENV.to_owned(), program));
+                command = Some(wrapped);
+            }
+        }
+        let req = SpawnRequest {
+            direct: prepared.as_ref().map(|p| (p.program.clone(), vec!["attach".into(), p.job_id.clone()])) ,
+            id: args.id,
+            output_id: args.output_id,
+            cwd: args.cwd,
+            command,
+            shell: args.shell.filter(|s| !s.trim().is_empty()),
+            env,
+            cols: args.cols,
+            rows: args.rows,
+        };
+        let pty = state.pty.clone();
+        tauri::async_runtime::spawn_blocking(move || pty.spawn(app, req, on_output)).await.map_err(error::internal)??;
+        Ok(prepared)
+    }.await;
+    // A launch that did not start leaves no usable key or key file behind.
+    if launched.is_err() && key_issued {
+        if let Some(h) = &state.hooks {
+            h.agent_keys.revoke(&id);
+            hooks::remove_mcp_config(&h.mcp_dir, &id);
         }
     }
-    let req = SpawnRequest {
-        direct: prepared.as_ref().map(|p| (p.program.clone(), vec!["attach".into(), p.job_id.clone()])) ,
-        id: args.id,
-        output_id: args.output_id,
-        cwd: args.cwd,
-        command,
-        shell: args.shell.filter(|s| !s.trim().is_empty()),
-        env,
-        cols: args.cols,
-        rows: args.rows,
-    };
-    let pty = state.pty.clone();
-    tauri::async_runtime::spawn_blocking(move || pty.spawn(app, req, on_output)).await.map_err(error::internal)??;
-    Ok(prepared)
+    launched
 }
 
 #[tauri::command]
@@ -358,7 +386,10 @@ async fn pty_kill(state: State<'_, AppState>, id: String) -> Result<(), String> 
     let dir = state.state_file.parent().ok_or_else(|| error::internal("missing state directory"))?.to_owned();
     let owned_id = id.clone();
     tauri::async_runtime::spawn_blocking(move || background::stop(&dir, &owned_id)).await.map_err(error::internal)??;
-    if let Some(h) = &state.hooks { hooks::remove_mcp_config(&h.mcp_dir, &id); }
+    if let Some(h) = &state.hooks {
+        hooks::remove_mcp_config(&h.mcp_dir, &id);
+        h.agent_keys.revoke(&id);
+    }
     state.pty.kill(&id)
 }
 
@@ -661,23 +692,48 @@ mod tests {
     fn hook_server(mcp_dir: std::path::PathBuf) -> super::hooks::HookServer {
         super::hooks::HookServer {
             port: 1, token: "t".into(), settings_path: "/h/settings.json".into(), executable: "/app/desk".into(),
-            endpoint_path: "/h/endpoint.json".into(), mcp_dir,
+            endpoint_path: "/h/endpoint.json".into(), mcp_dir, agent_keys: Default::default(),
         }
     }
 
+    const ID: &str = "11111111-1111-4111-8111-111111111111";
+
     #[test]
     fn a_claude_agent_without_its_mcp_config_does_not_launch() {
-        const ID: &str = "11111111-1111-4111-8111-111111111111";
         let root = tempfile::tempdir().unwrap();
         let (name, path) = super::agent_tools_env(&hook_server(root.path().join("mcp")), Some("claude"), ID).unwrap().unwrap();
         assert_eq!(name, super::hooks::MCP_CONFIG_ENV);
         assert!(std::path::Path::new(&path).is_file());
-        // A file where the directory should be: the config cannot be written.
+        // A file where the directory should be: the config cannot be written, and no key is issued.
         let blocked = root.path().join("blocked");
         std::fs::write(&blocked, b"").unwrap();
-        let err = super::agent_tools_env(&hook_server(blocked), Some("claude"), ID).unwrap_err();
+        let h = hook_server(blocked);
+        let err = super::agent_tools_env(&h, Some("claude"), ID).unwrap_err();
         assert!(err.starts_with("pty.mcpConfigFailed: "), "{err}");
-        assert_eq!(super::agent_tools_env(&hook_server(root.path().join("mcp")), Some("antigravity"), ID), Ok(None));
+        assert_eq!(h.agent_keys.key_of(ID), None);
+        let h = hook_server(root.path().join("mcp"));
+        assert_eq!(super::agent_tools_env(&h, Some("antigravity"), ID), Ok(None));
+        assert_eq!(h.agent_keys.key_of(ID), None);
+    }
+
+    #[test]
+    fn each_agent_launch_gets_its_own_key_in_a_file() {
+        let root = tempfile::tempdir().unwrap();
+        let h = hook_server(root.path().join("mcp"));
+        let (_, path) = super::agent_tools_env(&h, Some("claude"), ID).unwrap().unwrap();
+        let config: serde_json::Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        let key = h.agent_keys.key_of(ID).unwrap();
+        let key_file = config["mcpServers"]["project-desk"]["args"][2].as_str().unwrap().to_owned();
+        assert_eq!(std::fs::read_to_string(&key_file).unwrap(), key);
+        assert_eq!(h.agent_keys.session(&key).as_deref(), Some(ID));
+        // Relaunched as Codex: the override names the key file, which now holds a new key; the old one no longer works.
+        let (name, value) = super::agent_tools_env(&h, Some("codex"), ID).unwrap().unwrap();
+        assert_eq!(name, super::hooks::CODEX_MCP_ENV);
+        let next = h.agent_keys.key_of(ID).unwrap();
+        assert_ne!(next, key);
+        assert!(value.contains(&format!("'{key_file}'")) && !value.contains(&next), "{value}");
+        assert_eq!(std::fs::read_to_string(&key_file).unwrap(), next);
+        assert_eq!(h.agent_keys.session(&key), None);
     }
 
     #[test]

@@ -506,6 +506,11 @@ impl PtyManager {
         }
     }
 
+    /// Whether the session still has its PTY (a spawn for it would fail with `pty.alreadyRunning`).
+    pub fn is_running(&self, id: &str) -> bool {
+        self.sessions.lock().is_ok_and(|sessions| sessions.contains_key(id))
+    }
+
     pub fn write(&self, id: &str, data: &str) -> Result<(), String> {
         let sessions = self.sessions.lock().map_err(crate::error::internal)?;
         let s = sessions.get(id).ok_or("pty.notRunning")?;
@@ -812,7 +817,9 @@ mod tests {
             rows: 24,
         };
         let (exited, exit) = mpsc::channel();
+        assert!(!manager.is_running("remote-tap"));
         manager.spawn_with(req, |_| true, move |_| { let _ = exited.send(()); }).unwrap();
+        assert!(manager.is_running("remote-tap"));
         let deadline = Instant::now() + Duration::from_secs(20);
         let mut answered = false;
         let seen = loop {
