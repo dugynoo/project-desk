@@ -1,3 +1,4 @@
-- Phone remote: rename or close a session from the ⋯ menu in its header or by long-pressing it. Closing asks first if the agent is still running, and the session goes to the recently closed history.
-- Phone remote: + next to a project now lists its recently closed sessions; tap one to reopen it and continue the conversation.
-- Remote chat: paste an image into the message field, or drop one on the session in a desktop browser, to attach it like the + button.
+- Agents: give a Claude or Codex session a profile with a name, a role and rules, and agents in the same project can send each other messages. Keep profiles in the new Agent library (▾ next to a project), start an agent with ⇄ New agent… or make an existing session an agent with Agent profile… (it gets the messaging tools after a restart).
+- Agent messages: Project Desk types a one-line notice into the receiving agent, waits while you are typing in its terminal, and shows every message in the ⇄ Agent messages window. Messages stay in memory only; they are never saved or sent to the phone.
+- ■ Stop agents cancels messages not yet read and interrupts agents working on another agent's task. Limits on message length and count stop agents from going back and forth without you.
+- Codex and Antigravity on Windows: prompt templates and messages from the phone are now sent reliably instead of sometimes staying unsent in the prompt.
