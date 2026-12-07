@@ -1,4 +1,1 @@
-- Agents: give a Claude or Codex session a profile with a name, a role and rules, and agents in the same project can send each other messages. Keep profiles in the new Agent library (▾ next to a project), start an agent with ⇄ New agent… or make an existing session an agent with Agent profile… (it gets the messaging tools after a restart).
-- Agent messages: Project Desk types a one-line notice into the receiving agent, waits while you are typing in its terminal, and shows every message in the ⇄ Agent messages window. Messages stay in memory only; they are never saved or sent to the phone.
-- ■ Stop agents cancels messages not yet read and interrupts agents working on another agent's task. Limits on message length and count stop agents from going back and forth without you.
-- Codex and Antigravity on Windows: prompt templates and messages from the phone are now sent reliably instead of sometimes staying unsent in the prompt.
+- Agents: each agent's tools now work only with a key Project Desk creates for that launch, so another program can no longer send or read messages as an agent by naming its session.
