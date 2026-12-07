@@ -776,6 +776,25 @@ test("cesty k súborom v texte terminálu", () => {
   assert.deepEqual(refs("hotovo: out/finálne.mp4"), [["out/finálne.mp4", null, "out/finálne.mp4"]]);
 });
 
+test("súbory začínajúce bodkou (.env, .gitignore) sú odkazy celé", () => {
+  const refs = (s: string, root?: string) => findFileRefs(s, root).map((r) => [r.path, r.line ?? null]);
+  assert.deepEqual(refs("Otvor súbor `C:\\Users\\a\\shop\\.env` (napríklad v Notepade)"), [["C:\\Users\\a\\shop\\.env", null]]);
+  assert.deepEqual(refs("notepad C:\\Users\\a\\shop\\.env"), [["C:\\Users\\a\\shop\\.env", null]]);
+  assert.deepEqual(refs("uprav .env, src/.env.local a .gitignore."), [
+    [".env", null],
+    ["src/.env.local", null],
+    [".gitignore", null],
+  ]);
+  assert.deepEqual(refs("config/.eslintrc.json:4"), [["config/.eslintrc.json", 4]]);
+  // Nie časť dlhšieho slova a nie číslo.
+  assert.deepEqual(refs("trvalo to .5s alebo ..."), []);
+  const root = "C:\\Users\\a\\my shop";
+  assert.deepEqual(refs("Otvor C:\\Users\\a\\my shop\\.env a C:\\Users\\a\\my shop\\.gitignore", root), [
+    ["C:\\Users\\a\\my shop\\.env", null],
+    ["C:\\Users\\a\\my shop\\.gitignore", null],
+  ]);
+});
+
 test("absolútne cesty s medzerami pod koreňom projektu", () => {
   const root = "C:\\Users\\a\\new-project video";
   const refs = (s: string) => findFileRefs(s, root).map((r) => [r.path, r.line ?? null]);

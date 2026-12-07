@@ -1140,8 +1140,11 @@ export interface FileRef {
 /** Písmená vrátane diakritiky, číslice a podčiarkovník. */
 const WORD = String.raw`\p{L}\p{M}\p{N}_`;
 const EXT_LINE = String.raw`\.[A-Za-z][A-Za-z0-9]{0,7}(?::(\d+)(?::\d+)?|\((\d+)(?:,\d+)?\))?`;
+/** Celý názov súboru začínajúceho bodkou bez ďalšej prípony (`.env`, `.gitignore`). */
+const DOTFILE = String.raw`\.[A-Za-z][${WORD}-]*(?![${WORD}]|\.[${WORD}])`;
 const FILE_RE = new RegExp(
-  String.raw`(?:[A-Za-z]:[\\/]|\.{1,2}[\\/]|[\\/])?(?:[${WORD}.@+-]+[\\/])*[${WORD}@+-][${WORD}.@+-]*${EXT_LINE}`,
+  String.raw`(?:[A-Za-z]:[\\/]|\.{1,2}[\\/]|[\\/])?(?:[${WORD}.@+-]+[\\/])*` +
+    String.raw`(?:\.?[${WORD}@+-][${WORD}.@+-]*${EXT_LINE}|${DOTFILE})`,
   "gu",
 );
 /** Znak cesty pod koreňom projektu vrátane oddeľovačov; jednu medzeru za sebou pripustíme. */
@@ -1161,7 +1164,7 @@ function rootedRefs(text: string, root: string): FileRef[] {
   const rootRe = base.split(/[\\/]+/).map(part => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join(String.raw`[\\/]`);
   // Jediný lazy kvantifikátor: vyhrá najkratšia cesta končiaca príponou, za ktorou nasleduje koniec slova.
   const re = new RegExp(
-    String.raw`${rootRe}[\\/]${PATH_CHAR}+?${EXT_LINE}(?=$|[\s,;'"${BACKTICK})\]]|[.:!?](?:\s|$))`,
+    String.raw`${rootRe}[\\/](?:${PATH_CHAR}*?${EXT_LINE}|(?:${PATH_CHAR}*?[\\/])?${DOTFILE})(?=$|[\s,;'"${BACKTICK})\]]|[.:!?](?:\s|$))`,
     "giu",
   );
   return [...text.matchAll(re)].filter(m => !/[\p{L}\p{N}_]$/u.test(text.slice(0, m.index))).map(m => fileRef(m));
