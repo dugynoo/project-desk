@@ -1,1 +1,1 @@
-- Agents: each agent's tools now work only with a key Project Desk creates for that launch, so another program can no longer send or read messages as an agent by naming its session.
+- Terminal links: files whose names start with a dot, such as `.env` or `.gitignore`, can now be opened with Ctrl+click like any other file.

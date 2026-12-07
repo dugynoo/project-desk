@@ -3130,7 +3130,7 @@ dependencies = [
 
 [[package]]
 name = "project-desk"
-version = "0.24.1"
+version = "0.24.2"
 dependencies = [
  "axum",
  "base64 0.23.1",
