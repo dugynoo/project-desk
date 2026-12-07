@@ -167,7 +167,7 @@ funkciu pre všetkých používateľov appky (Windows, macOS, Linux).
 - **Upratovanie.** Súbory `mcp/<id>.json` a `mcp/<id>.key` sa zmažú pri zatvorení bežiacej session
   alebo keď sa jej spustenie nepodarí; nový launch kľúč prepíše a starý zneplatní. Po neočakávanom
   ukončení zostanú do ďalšieho launchu alebo štartu appky, ale broker odmietne volanie od agenta,
-  ktorý nebeží. Pri štarte appky sa vyprázdni celý priečinok `mcp/`, lebo agenti nikdy nebežia na pozadí.
+  ktorý nebeží (Claude po skončení CLI; Codex koniec CLI nehlási, ten sa ráta až so zatvorením terminálu). Pri štarte appky sa vyprázdni celý priečinok `mcp/`, lebo agenti nikdy nebežia na pozadí.
 - **Kto má nástroje.** Runtime si pri spustení zapamätá, či session dostala nástroje
   (`messagingTools`).
   - `list_sessions` ukáže pri každom agentovi `messages: true|false`.
