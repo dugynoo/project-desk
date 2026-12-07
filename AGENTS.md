@@ -75,6 +75,7 @@ when available. Report checks run and any platform or manual checks not performe
 - Agent messages live only in frontend memory: never write them to disk or send them to hooks, watchers or phones.
   Terminals get only the notice with the sender's name; profiles reach an agent only through its own session's MCP server.
   Agent MCP config is per launch (`--mcp-config` file under the hook directory, Codex `-c`).
+  `/agent` identifies the caller only by its launch's agent key (`hooks::AgentKeys`), never by the hook token or a session header.
 - Put testable domain behavior in `src/model.ts` and cover behavior changes in
   `src/model.test.ts`; keep native behavior tests next to the Rust implementation.
 - Add UI strings in all three languages. English defines the translation keys.

@@ -1,7 +1,8 @@
 //! Stdio MCP server that lets agents in one Project Desk project message each other. Claude/Codex start it from their per-launch MCP config; it runs
 //! before Tauri and forwards each tool call to the app's loopback endpoint (`/agent`).
 //! `initialize` asks the app for this session's own role and rules (tool `instructions`).
-//! Arguments: `--project-desk-mcp <endpoint.json> <desk session id>`.
+//! Arguments: `--project-desk-mcp <endpoint.json> <agent key>`. The key is this launch's identity
+//! (`hooks::AgentKeys`); the app derives the calling session from it.
 use std::io::{BufRead, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::path::Path;
@@ -44,18 +45,28 @@ fn tools() -> Value {
     ])
 }
 
+/// An agent key as Desk issues it: 32 hex digits, safe inside an HTTP header and a TOML literal string.
+pub fn valid_key(key: &str) -> bool {
+    key.len() == 32 && key.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// The HTTP request of one tool call; the key is the only identity it carries.
+fn request(port: u16, key: &str, body: &str) -> String {
+    format!("POST /agent HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{}: {key}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        crate::hooks::AGENT_KEY_HEADER, body.len())
+}
+
 /// One tool call through the app: `{ok, text}`; the app answers within its own timeout.
-fn call_desk(endpoint: &Path, session: &str, tool: &str, args: &Value) -> Result<Value, String> {
+fn call_desk(endpoint: &Path, key: &str, tool: &str, args: &Value) -> Result<Value, String> {
     let gone = || "Project Desk is not running or did not answer.".to_owned();
     let v: Value = serde_json::from_slice(&std::fs::read(endpoint).map_err(|_| gone())?).map_err(|_| gone())?;
     let port = v["port"].as_u64().and_then(|p| u16::try_from(p).ok()).ok_or_else(gone)?;
-    let token = v["token"].as_str().filter(|t| !t.is_empty() && t.bytes().all(|b| b.is_ascii_hexdigit())).ok_or_else(gone)?;
     let body = json!({"tool": tool, "args": args}).to_string();
     let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
     let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(2)).map_err(|_| gone())?;
     stream.set_write_timeout(Some(Duration::from_secs(2))).map_err(|_| gone())?;
     stream.set_read_timeout(Some(Duration::from_secs(20))).map_err(|_| gone())?;
-    write!(stream, "POST /agent HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Project-Desk-Token: {token}\r\nX-Project-Desk-Session: {session}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).map_err(|_| gone())?;
+    stream.write_all(request(port, key, &body).as_bytes()).map_err(|_| gone())?;
     let mut response = String::new();
     stream.take(4 * 1024 * 1024).read_to_string(&mut response).map_err(|_| gone())?;
     let (head, body) = response.split_once("\r\n\r\n").ok_or_else(gone)?;
@@ -102,10 +113,10 @@ fn handle(msg: &Value, fetch: &dyn Fn(&str, &Value) -> Result<Value, String>) ->
 pub fn run_if_requested() -> bool {
     let mut args = std::env::args_os().skip(1);
     if args.next().is_none_or(|a| a != ARG) { return false; }
-    let (Some(endpoint), Some(session)) = (args.next(), args.next().and_then(|s| s.into_string().ok())) else { return true; };
-    if uuid::Uuid::parse_str(&session).is_err() { return true; }
+    let (Some(endpoint), Some(key)) = (args.next(), args.next().and_then(|s| s.into_string().ok())) else { return true; };
+    if !valid_key(&key) { return true; }
     let endpoint = std::path::PathBuf::from(endpoint);
-    let fetch = |tool: &str, args: &Value| call_desk(&endpoint, &session, tool, args);
+    let fetch = |tool: &str, args: &Value| call_desk(&endpoint, &key, tool, args);
     let stdin = std::io::stdin();
     let mut stdout = std::io::stdout();
     for line in stdin.lock().lines() {
@@ -157,6 +168,26 @@ mod tests {
             let out = handle(&init, &fetch).unwrap();
             assert_eq!(out["result"]["instructions"], FALLBACK_INSTRUCTIONS);
         }
+    }
+
+    #[test]
+    fn a_request_names_the_agent_by_its_key_only() {
+        let key = "0123456789abcdef0123456789abcdef";
+        let r = request(4242, key, r#"{"tool":"list_sessions"}"#);
+        assert!(r.starts_with("POST /agent HTTP/1.1\r\nHost: 127.0.0.1:4242\r\n"), "{r}");
+        assert!(r.contains(&format!("\r\nX-Project-Desk-Agent: {key}\r\n")), "{r}");
+        assert!(!r.contains("X-Project-Desk-Session") && !r.contains("X-Project-Desk-Token"), "{r}");
+        assert!(r.ends_with("\r\n\r\n{\"tool\":\"list_sessions\"}"), "{r}");
+    }
+
+    #[test]
+    fn only_issued_keys_are_valid() {
+        assert!(valid_key("0123456789abcdef0123456789ABCDEF"));
+        assert!(!valid_key(""));
+        assert!(!valid_key("0123456789abcdef0123456789abcde"));
+        assert!(!valid_key("11111111-1111-4111-8111-111111111111"));
+        assert!(!valid_key("0123456789abcdef0123456789abcdeg"));
+        assert!(!valid_key("0123456789abcdef0123456789\r\nX: y"));
     }
 
     #[test]
