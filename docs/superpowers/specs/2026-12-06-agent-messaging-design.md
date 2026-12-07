@@ -153,7 +153,7 @@ funkciu pre všetkých používateľov appky (Windows, macOS, Linux).
     riadok „bez nástrojov“.
 - **Bez pozadia.** Session vytvorená ako agent má `background: false`.
 - **Konfigurácia v `pty_spawn`.** Rust zapíše konfiguráciu do premenných prostredia
-  (`hooks::mcp_claude_config`, `hooks::mcp_codex_override`):
+  (`hooks::write_mcp_config`, `hooks::mcp_codex_override`, kľúč `hooks::write_agent_key`):
   - Claude: súbor `<hook dir>/mcp/<session id>.json`;
   - Codex: TOML literal string.
 - **Endpoint.** MCP proces číta port z `background-endpoint.json`, ktorý už existuje.
@@ -164,8 +164,10 @@ funkciu pre všetkých používateľov appky (Windows, macOS, Linux).
   vidia aj iní používatelia. Session z kľúča odvodí `hooks::AgentKeys`; neznámy kľúč dostane 403.
   Hlavička `X-Project-Desk-Session` sa pre `/agent` neberie do úvahy: token má každý terminál
   a id ostatných agentov vracia `list_sessions` (doplnené v 0.24.1 po bezpečnostnej kontrole).
-- **Upratovanie.** Súbor `mcp/<id>.json` sa zmaže pri zatvorení alebo archivácii session.
-  Pri štarte appky sa vyprázdni celý priečinok `mcp/`, lebo agenti nikdy nebežia na pozadí.
+- **Upratovanie.** Súbory `mcp/<id>.json` a `mcp/<id>.key` sa zmažú pri zatvorení bežiacej session
+  alebo keď sa jej spustenie nepodarí; nový launch kľúč prepíše a starý zneplatní. Po neočakávanom
+  ukončení zostanú do ďalšieho launchu alebo štartu appky, ale broker odmietne volanie od agenta,
+  ktorý nebeží. Pri štarte appky sa vyprázdni celý priečinok `mcp/`, lebo agenti nikdy nebežia na pozadí.
 - **Kto má nástroje.** Runtime si pri spustení zapamätá, či session dostala nástroje
   (`messagingTools`).
   - `list_sessions` ukáže pri každom agentovi `messages: true|false`.
@@ -277,8 +279,8 @@ funkciu pre všetkých používateľov appky (Windows, macOS, Linux).
   - `parseState` pre profily a `agentProfileId`;
   - jedinečné mená a číslovanie;
   - `agentCommand` pre agenta, klasickú session a session na pozadí;
-  - Rust: `mcp_codex_override` (úvodzovky v ceste, ne-UUID), `mcp_claude_config`;
-  - `/agent` vráti 400 bez UUID session;
+  - Rust: `mcp_codex_override` (úvodzovky v ceste), `write_mcp_config`, `write_agent_key` (ne-UUID, súkromný súbor);
+  - `/agent` vráti 403 bez tokenu hookov alebo bez platného kľúča (hlavička session nestačí);
   - neznámy nástroj;
   - inštrukcie MCP servera;
   - upratovanie `mcp/`;

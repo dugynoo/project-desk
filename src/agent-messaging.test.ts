@@ -718,6 +718,26 @@ test("an agent whose CLI exited is not running: nothing is typed into its shell"
   assert.equal(m.quietFinish("b", "done"), false);
 });
 
+test("a session that is not running cannot use the tools as that agent", async () => {
+  const { m, status, runtimes, submits } = harness();
+  // Its CLI exited (Claude /exit): a process that read its key cannot speak for it.
+  status.a = "agent-exited";
+  for (const tool of ["list_sessions", "read_messages", "instructions"] as const) {
+    const r = await m.request(req("a", tool));
+    assert.equal(r.ok, false, tool);
+    assert.match(r.text, /not running/, tool);
+  }
+  assert.equal((await m.request(send("a", "b"))).ok, false);
+  assert.equal(submits.length, 0);
+  assert.equal(m.log("p").length, 0);
+  // Its terminal ended.
+  status.a = "done";
+  runtimes.get("a")!.running = false;
+  assert.equal((await m.request(req("a", "list_sessions"))).ok, false);
+  runtimes.get("a")!.running = true;
+  assert.equal((await m.request(req("a", "list_sessions"))).ok, true);
+});
+
 /** Gives the profile rules of `length` characters (the editor allows up to 4000). */
 function setRules(state: ReturnType<typeof harness>["state"], profileId: string, length: number) {
   state.projects[0].agentProfiles!.find(x => x.id === profileId)!.rules = "Pravidlo.".repeat(length).slice(0, length);

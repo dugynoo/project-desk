@@ -164,7 +164,10 @@ async fn pty_spawn(
     if !std::path::Path::new(&args.cwd).is_dir() {
         return Err(format!("project.missingFolder: {}", args.cwd));
     }
+    // Refused before the agent key is touched: the running launch keeps its tools.
+    if state.pty.is_running(&args.id) { return Err("pty.alreadyRunning".into()); }
     let mut env = vec![(hooks::SESSION_ENV.to_owned(), args.id.clone())];
+    let mut key_issued = false;
     if let Some(h) = &state.hooks {
         if args.provider.as_deref() == Some("antigravity") {
             let home = app.path().home_dir().map_err(error::internal)?;
@@ -179,42 +182,55 @@ async fn pty_spawn(
         h.agent_keys.revoke(&args.id);
         // Agent messaging tools only for sessions the frontend marks as agent sessions.
         if args.agent && uuid::Uuid::parse_str(&args.id).is_ok() {
-            env.extend(agent_tools_env(h, args.provider.as_deref(), &args.id)?);
+            let tools = agent_tools_env(h, args.provider.as_deref(), &args.id)?;
+            key_issued = tools.is_some();
+            env.extend(tools);
         }
     }
-    let prepared = if args.background {
-        if args.provider.as_deref() != Some("claude") || state.hooks.is_none() { return Err("background.unsupportedCommand".into()); }
-        let dir = state.state_file.parent().ok_or_else(|| error::internal("missing state directory"))?.to_owned();
-        let home = app.path().home_dir().map_err(error::internal)?;
-        let id = args.id.clone(); let cwd = PathBuf::from(&args.cwd);
-        let command = args.claude_command.clone().unwrap_or_default();
-        Some(tauri::async_runtime::spawn_blocking(move || background::prepare(&dir, &home, &id, &cwd, &command)).await.map_err(error::internal)??)
-    } else { None };
-    // Codex exits after updating itself; run the same command (and conversation) again.
-    let mut command = args.command;
-    if args.provider.as_deref() == Some("codex") {
-        let shell = args.shell.as_deref().filter(|s| !s.trim().is_empty());
-        if let Some((program, wrapped)) = command.as_deref().and_then(|c| {
-            Some((cli::executable(c, "codex")?.to_owned(), pty::rerun_after_update(c, shell)?))
-        }) {
-            env.push((hooks::CODEX_PROGRAM_ENV.to_owned(), program));
-            command = Some(wrapped);
+    let id = args.id.clone();
+    let launched: Result<Option<background::Prepared>, String> = async {
+        let prepared = if args.background {
+            if args.provider.as_deref() != Some("claude") || state.hooks.is_none() { return Err("background.unsupportedCommand".into()); }
+            let dir = state.state_file.parent().ok_or_else(|| error::internal("missing state directory"))?.to_owned();
+            let home = app.path().home_dir().map_err(error::internal)?;
+            let id = args.id.clone(); let cwd = PathBuf::from(&args.cwd);
+            let command = args.claude_command.clone().unwrap_or_default();
+            Some(tauri::async_runtime::spawn_blocking(move || background::prepare(&dir, &home, &id, &cwd, &command)).await.map_err(error::internal)??)
+        } else { None };
+        // Codex exits after updating itself; run the same command (and conversation) again.
+        let mut command = args.command;
+        if args.provider.as_deref() == Some("codex") {
+            let shell = args.shell.as_deref().filter(|s| !s.trim().is_empty());
+            if let Some((program, wrapped)) = command.as_deref().and_then(|c| {
+                Some((cli::executable(c, "codex")?.to_owned(), pty::rerun_after_update(c, shell)?))
+            }) {
+                env.push((hooks::CODEX_PROGRAM_ENV.to_owned(), program));
+                command = Some(wrapped);
+            }
+        }
+        let req = SpawnRequest {
+            direct: prepared.as_ref().map(|p| (p.program.clone(), vec!["attach".into(), p.job_id.clone()])) ,
+            id: args.id,
+            output_id: args.output_id,
+            cwd: args.cwd,
+            command,
+            shell: args.shell.filter(|s| !s.trim().is_empty()),
+            env,
+            cols: args.cols,
+            rows: args.rows,
+        };
+        let pty = state.pty.clone();
+        tauri::async_runtime::spawn_blocking(move || pty.spawn(app, req, on_output)).await.map_err(error::internal)??;
+        Ok(prepared)
+    }.await;
+    // A launch that did not start leaves no usable key or key file behind.
+    if launched.is_err() && key_issued {
+        if let Some(h) = &state.hooks {
+            h.agent_keys.revoke(&id);
+            hooks::remove_mcp_config(&h.mcp_dir, &id);
         }
     }
-    let req = SpawnRequest {
-        direct: prepared.as_ref().map(|p| (p.program.clone(), vec!["attach".into(), p.job_id.clone()])) ,
-        id: args.id,
-        output_id: args.output_id,
-        cwd: args.cwd,
-        command,
-        shell: args.shell.filter(|s| !s.trim().is_empty()),
-        env,
-        cols: args.cols,
-        rows: args.rows,
-    };
-    let pty = state.pty.clone();
-    tauri::async_runtime::spawn_blocking(move || pty.spawn(app, req, on_output)).await.map_err(error::internal)??;
-    Ok(prepared)
+    launched
 }
 
 #[tauri::command]

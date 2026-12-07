@@ -305,6 +305,8 @@ export function createAgentMessaging(deps: Dependencies) {
     const own = agentProfile(state, from);
     const p = state.projects.find(x => x.id === from.projectId);
     if (!own || !p) return fail(NOT_AGENT_TEXT);
+    // Only the running agent speaks for its session: an exited launch's key may still be on disk.
+    if (!running(from.id)) return fail("This agent session is not running in Project Desk.");
     const reader = { title: from.title, role: own.role, rules: own.rules };
     // Asked by the MCP server at the agent's start, not by the agent: the text becomes its instructions,
     // which Claude Code cuts past a length (see rulesNoticeNeeded), so it carries no note.
