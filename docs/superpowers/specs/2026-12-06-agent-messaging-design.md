@@ -157,11 +157,13 @@ funkciu pre všetkých používateľov appky (Windows, macOS, Linux).
   - Claude: súbor `<hook dir>/mcp/<session id>.json`;
   - Codex: TOML literal string.
 - **Endpoint.** MCP proces číta port z `background-endpoint.json`, ktorý už existuje.
-  Identitu nesie len kľúč tohto spustenia (32 hex znakov) v hlavičke `X-Project-Desk-Agent`.
-  Rust ho vygeneruje v `pty_spawn` a dá ho MCP serveru v argumentoch (Claude súbor, Codex `-c`).
-  Session z neho odvodí `hooks::AgentKeys`; neznámy kľúč dostane 403. Token hookov a hlavička
-  `X-Project-Desk-Session` sa pre `/agent` neberú do úvahy: token má každý terminál a id ostatných
-  agentov vracia `list_sessions` (doplnené v 0.24.1 po bezpečnostnej kontrole).
+  `/agent` vyžaduje token hookov (`X-Project-Desk-Token`), ale identitu nesie len kľúč tohto
+  spustenia (32 hex znakov) v hlavičke `X-Project-Desk-Agent`. Rust ho vygeneruje v `pty_spawn`
+  a zapíše do súboru `mcp/<session id>.key` čitateľného len pre používateľa; MCP server dostane
+  v argumentoch (Claude súbor, Codex `-c`) len cestu k nemu, lebo argumenty procesov na Unixe
+  vidia aj iní používatelia. Session z kľúča odvodí `hooks::AgentKeys`; neznámy kľúč dostane 403.
+  Hlavička `X-Project-Desk-Session` sa pre `/agent` neberie do úvahy: token má každý terminál
+  a id ostatných agentov vracia `list_sessions` (doplnené v 0.24.1 po bezpečnostnej kontrole).
 - **Upratovanie.** Súbor `mcp/<id>.json` sa zmaže pri zatvorení alebo archivácii session.
   Pri štarte appky sa vyprázdni celý priečinok `mcp/`, lebo agenti nikdy nebežia na pozadí.
 - **Kto má nástroje.** Runtime si pri spustení zapamätá, či session dostala nástroje

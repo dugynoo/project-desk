@@ -1,8 +1,9 @@
 //! Stdio MCP server that lets agents in one Project Desk project message each other. Claude/Codex start it from their per-launch MCP config; it runs
 //! before Tauri and forwards each tool call to the app's loopback endpoint (`/agent`).
 //! `initialize` asks the app for this session's own role and rules (tool `instructions`).
-//! Arguments: `--project-desk-mcp <endpoint.json> <agent key>`. The key is this launch's identity
-//! (`hooks::AgentKeys`); the app derives the calling session from it.
+//! Arguments: `--project-desk-mcp <endpoint.json> <key file>`. The file holds this launch's key, its
+//! identity (`hooks::AgentKeys`); the app derives the calling session from it. Only the path is in
+//! the arguments, which every user can read on Unix.
 use std::io::{BufRead, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::path::Path;
@@ -50,9 +51,15 @@ pub fn valid_key(key: &str) -> bool {
     key.len() == 32 && key.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-/// The HTTP request of one tool call; the key is the only identity it carries.
-fn request(port: u16, key: &str, body: &str) -> String {
-    format!("POST /agent HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{}: {key}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+/// This launch's key from the file Desk wrote for it; `None` unless it holds a valid key.
+fn read_key(file: &Path) -> Option<String> {
+    let key = std::fs::read_to_string(file).ok()?.trim().to_owned();
+    valid_key(&key).then_some(key)
+}
+
+/// The HTTP request of one tool call: the hook token admits it, the key says which agent calls.
+fn request(port: u16, token: &str, key: &str, body: &str) -> String {
+    format!("POST /agent HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Project-Desk-Token: {token}\r\n{}: {key}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         crate::hooks::AGENT_KEY_HEADER, body.len())
 }
 
@@ -61,12 +68,13 @@ fn call_desk(endpoint: &Path, key: &str, tool: &str, args: &Value) -> Result<Val
     let gone = || "Project Desk is not running or did not answer.".to_owned();
     let v: Value = serde_json::from_slice(&std::fs::read(endpoint).map_err(|_| gone())?).map_err(|_| gone())?;
     let port = v["port"].as_u64().and_then(|p| u16::try_from(p).ok()).ok_or_else(gone)?;
+    let token = v["token"].as_str().filter(|t| !t.is_empty() && t.bytes().all(|b| b.is_ascii_hexdigit())).ok_or_else(gone)?;
     let body = json!({"tool": tool, "args": args}).to_string();
     let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
     let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(2)).map_err(|_| gone())?;
     stream.set_write_timeout(Some(Duration::from_secs(2))).map_err(|_| gone())?;
     stream.set_read_timeout(Some(Duration::from_secs(20))).map_err(|_| gone())?;
-    stream.write_all(request(port, key, &body).as_bytes()).map_err(|_| gone())?;
+    stream.write_all(request(port, token, key, &body).as_bytes()).map_err(|_| gone())?;
     let mut response = String::new();
     stream.take(4 * 1024 * 1024).read_to_string(&mut response).map_err(|_| gone())?;
     let (head, body) = response.split_once("\r\n\r\n").ok_or_else(gone)?;
@@ -113,8 +121,8 @@ fn handle(msg: &Value, fetch: &dyn Fn(&str, &Value) -> Result<Value, String>) ->
 pub fn run_if_requested() -> bool {
     let mut args = std::env::args_os().skip(1);
     if args.next().is_none_or(|a| a != ARG) { return false; }
-    let (Some(endpoint), Some(key)) = (args.next(), args.next().and_then(|s| s.into_string().ok())) else { return true; };
-    if !valid_key(&key) { return true; }
+    let (Some(endpoint), Some(key_file)) = (args.next(), args.next()) else { return true; };
+    let Some(key) = read_key(Path::new(&key_file)) else { return true; };
     let endpoint = std::path::PathBuf::from(endpoint);
     let fetch = |tool: &str, args: &Value| call_desk(&endpoint, &key, tool, args);
     let stdin = std::io::stdin();
@@ -171,13 +179,25 @@ mod tests {
     }
 
     #[test]
-    fn a_request_names_the_agent_by_its_key_only() {
+    fn a_request_carries_the_hook_token_and_names_the_agent_by_its_key() {
         let key = "0123456789abcdef0123456789abcdef";
-        let r = request(4242, key, r#"{"tool":"list_sessions"}"#);
+        let r = request(4242, "feedc0de", key, r#"{"tool":"list_sessions"}"#);
         assert!(r.starts_with("POST /agent HTTP/1.1\r\nHost: 127.0.0.1:4242\r\n"), "{r}");
+        assert!(r.contains("\r\nX-Project-Desk-Token: feedc0de\r\n"), "{r}");
         assert!(r.contains(&format!("\r\nX-Project-Desk-Agent: {key}\r\n")), "{r}");
-        assert!(!r.contains("X-Project-Desk-Session") && !r.contains("X-Project-Desk-Token"), "{r}");
+        assert!(!r.contains("X-Project-Desk-Session"), "{r}");
         assert!(r.ends_with("\r\n\r\n{\"tool\":\"list_sessions\"}"), "{r}");
+    }
+
+    #[test]
+    fn the_key_is_read_from_its_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("s.key");
+        std::fs::write(&file, "0123456789abcdef0123456789abcdef\n").unwrap();
+        assert_eq!(read_key(&file).as_deref(), Some("0123456789abcdef0123456789abcdef"));
+        std::fs::write(&file, "11111111-1111-4111-8111-111111111111").unwrap();
+        assert_eq!(read_key(&file), None);
+        assert_eq!(read_key(&dir.path().join("missing.key")), None);
     }
 
     #[test]

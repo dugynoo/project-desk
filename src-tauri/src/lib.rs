@@ -131,17 +131,23 @@ fn shutdown_defer(app: tauri::AppHandle, id: String) -> bool {
 }
 
 /// The variable that gives an agent session its messaging tools, with a new key for this launch
-/// that becomes the session's only identity at `/agent`. A Claude agent's command already ends with
-/// `--mcp-config` naming it, so a config that cannot be written fails the launch instead of
-/// starting Claude with an option error.
+/// (in a private file) that becomes the session's only identity at `/agent`. The agent's command
+/// already names the variable, so a config or key that cannot be written fails the launch instead
+/// of starting the agent with an option error.
 fn agent_tools_env(h: &hooks::HookServer, provider: Option<&str>, id: &str) -> Result<Option<(String, String)>, String> {
+    let failed = |e: String| format!("pty.mcpConfigFailed: {e}");
     let key = hooks::new_agent_key();
     let env = match provider {
-        Some("claude") => hooks::write_mcp_config(&h.mcp_dir, &h.executable, &h.endpoint_path, id, &key)
-            .map(|path| Some((hooks::MCP_CONFIG_ENV.to_owned(), path.to_string_lossy().into_owned())))
-            .map_err(|e| format!("pty.mcpConfigFailed: {e}"))?,
-        Some("codex") => hooks::mcp_codex_override(&h.executable, &h.endpoint_path, &key)
-            .map(|value| (hooks::CODEX_MCP_ENV.to_owned(), value)),
+        Some("claude") => {
+            let key_file = hooks::write_agent_key(&h.mcp_dir, id, &key).map_err(failed)?;
+            let path = hooks::write_mcp_config(&h.mcp_dir, &h.executable, &h.endpoint_path, id, &key_file).map_err(failed)?;
+            Some((hooks::MCP_CONFIG_ENV.to_owned(), path.to_string_lossy().into_owned()))
+        }
+        Some("codex") if hooks::codex_mcp_supported(&h.executable, &h.endpoint_path) => {
+            let key_file = hooks::write_agent_key(&h.mcp_dir, id, &key).map_err(failed)?;
+            hooks::mcp_codex_override(&h.executable, &h.endpoint_path, &key_file)
+                .map(|value| (hooks::CODEX_MCP_ENV.to_owned(), value))
+        }
         _ => None,
     };
     if env.is_some() { h.agent_keys.insert(id, key); }
@@ -695,20 +701,22 @@ mod tests {
     }
 
     #[test]
-    fn each_agent_launch_gets_its_own_key() {
+    fn each_agent_launch_gets_its_own_key_in_a_file() {
         let root = tempfile::tempdir().unwrap();
         let h = hook_server(root.path().join("mcp"));
         let (_, path) = super::agent_tools_env(&h, Some("claude"), ID).unwrap().unwrap();
         let config: serde_json::Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
         let key = h.agent_keys.key_of(ID).unwrap();
-        assert_eq!(config["mcpServers"]["project-desk"]["args"][2], key.as_str());
+        let key_file = config["mcpServers"]["project-desk"]["args"][2].as_str().unwrap().to_owned();
+        assert_eq!(std::fs::read_to_string(&key_file).unwrap(), key);
         assert_eq!(h.agent_keys.session(&key).as_deref(), Some(ID));
-        // Relaunched as Codex: a new key in its override, the Claude launch's key no longer works.
+        // Relaunched as Codex: the override names the key file, which now holds a new key; the old one no longer works.
         let (name, value) = super::agent_tools_env(&h, Some("codex"), ID).unwrap().unwrap();
         assert_eq!(name, super::hooks::CODEX_MCP_ENV);
         let next = h.agent_keys.key_of(ID).unwrap();
         assert_ne!(next, key);
-        assert!(value.contains(&format!("'{next}'")), "{value}");
+        assert!(value.contains(&format!("'{key_file}'")) && !value.contains(&next), "{value}");
+        assert_eq!(std::fs::read_to_string(&key_file).unwrap(), next);
         assert_eq!(h.agent_keys.session(&key), None);
     }
 

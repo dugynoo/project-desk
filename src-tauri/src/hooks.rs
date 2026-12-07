@@ -61,7 +61,9 @@ pub const AGENT_KEY_HEADER: &str = "X-Project-Desk-Agent";
 
 /// Keys of agent sessions, one per launch. Every terminal has the hook token and agents learn each
 /// other's session ids from list_sessions, so neither may identify the caller of an agent tool: only
-/// the key Desk gave that session's MCP server when it launched the agent.
+/// the key Desk gave that session's MCP server when it launched the agent. `/agent` still requires the
+/// hook token too, which other OS users cannot read; the key lives in a private file, not in process
+/// arguments (on Unix every user can read those).
 #[derive(Default)]
 pub struct AgentKeys(Mutex<HashMap<String, String>>);
 
@@ -151,25 +153,36 @@ pub fn reset_mcp_dir(dir: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)
 }
 
-fn mcp_config_path(dir: &Path, session: &str) -> Option<PathBuf> {
-    uuid::Uuid::parse_str(session).ok().map(|_| dir.join(format!("{session}.json")))
+/// A session's file in the MCP directory; `None` for anything but a UUID, so the id never acts as a path.
+fn mcp_file(dir: &Path, session: &str, extension: &str) -> Option<PathBuf> {
+    uuid::Uuid::parse_str(session).ok().map(|_| dir.join(format!("{session}.{extension}")))
 }
 
-/// Writes the Claude `--mcp-config` file starting Desk's own MCP mode for one session with its key.
-/// Refuses anything but a UUID, so the session id can never act as a path.
-pub fn write_mcp_config(dir: &Path, executable: &Path, endpoint: &Path, session: &str, key: &str) -> Result<PathBuf, String> {
-    let path = mcp_config_path(dir, session).ok_or("invalid session id")?;
+/// Writes this launch's key to a file only the user can read (`<mcp dir>/<session>.key`). The MCP
+/// server gets the file's path in its arguments, never the key itself.
+pub fn write_agent_key(dir: &Path, session: &str, key: &str) -> Result<PathBuf, String> {
+    let path = mcp_file(dir, session, "key").ok_or("invalid session id")?;
     if !crate::agent_mcp::valid_key(key) { return Err("invalid agent key".into()); }
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    crate::fsutil::atomic_write(&path, key.as_bytes(), true).map_err(|e| e.to_string())?;
+    Ok(path)
+}
+
+/// Writes the Claude `--mcp-config` file starting Desk's own MCP mode for one session with its key file.
+pub fn write_mcp_config(dir: &Path, executable: &Path, endpoint: &Path, session: &str, key_file: &Path) -> Result<PathBuf, String> {
+    let path = mcp_file(dir, session, "json").ok_or("invalid session id")?;
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let body = json!({"mcpServers": {MCP_SERVER: {"type": "stdio", "command": executable,
-        "args": [crate::agent_mcp::ARG, endpoint, key]}}}).to_string();
+        "args": [crate::agent_mcp::ARG, endpoint, key_file]}}}).to_string();
     crate::fsutil::atomic_write(&path, body.as_bytes(), true).map_err(|e| e.to_string())?;
     Ok(path)
 }
 
-/// Removes a session's MCP config; a missing file or non-UUID id is ignored.
+/// Removes a session's MCP config and key file; a missing file or non-UUID id is ignored.
 pub fn remove_mcp_config(dir: &Path, session: &str) {
-    if let Some(path) = mcp_config_path(dir, session) { let _ = std::fs::remove_file(path); }
+    for extension in ["json", "key"] {
+        if let Some(path) = mcp_file(dir, session, extension) { let _ = std::fs::remove_file(path); }
+    }
 }
 
 /// Codex's `-c` override can only carry paths without `'` (TOML literal strings).
@@ -177,21 +190,22 @@ pub fn codex_mcp_supported(executable: &Path, endpoint: &Path) -> bool {
     !executable.to_string_lossy().contains('\'') && !endpoint.to_string_lossy().contains('\'')
 }
 
-/// Codex `-c` override adding the same server with the session's key. TOML literal strings, like
+/// Codex `-c` override adding the same server with the session's key file. TOML literal strings, like
 /// the hook override, survive Windows PowerShell 5.1; paths containing `'` are not supported.
-pub fn mcp_codex_override(executable: &Path, endpoint: &Path, key: &str) -> Option<String> {
-    if !codex_mcp_supported(executable, endpoint) || !crate::agent_mcp::valid_key(key) { return None; }
+pub fn mcp_codex_override(executable: &Path, endpoint: &Path, key_file: &Path) -> Option<String> {
+    let key_file = key_file.to_string_lossy();
+    if !codex_mcp_supported(executable, endpoint) || key_file.contains('\'') { return None; }
     let (exe, endpoint) = (executable.to_string_lossy(), endpoint.to_string_lossy());
-    Some(format!("mcp_servers.{MCP_SERVER}={{command='{exe}',args=['{}','{endpoint}','{key}'],{CODEX_APPROVAL}}}", crate::agent_mcp::ARG))
+    Some(format!("mcp_servers.{MCP_SERVER}={{command='{exe}',args=['{}','{endpoint}','{key_file}'],{CODEX_APPROVAL}}}", crate::agent_mcp::ARG))
 }
 
 enum Route { Agent(String), Hook, Forbidden }
 
-/// `agent` is the session whose key the request carried. `/agent` accepts nothing else: the hook
-/// token and a session header prove nothing about which agent is calling.
+/// `agent` is the session whose key the request carried, the only identity `/agent` accepts: the
+/// hook token is required as well but proves nothing about which agent is calling.
 fn route(hook_authorized: bool, url: &str, post: bool, agent: Option<String>) -> Route {
     if url == "/agent" {
-        return match agent { Some(session) if post => Route::Agent(session), _ => Route::Forbidden };
+        return match agent { Some(session) if post && hook_authorized => Route::Agent(session), _ => Route::Forbidden };
     }
     if hook_authorized { Route::Hook } else { Route::Forbidden }
 }
@@ -403,22 +417,31 @@ mod tests {
     const S: &str = "11111111-1111-4111-8111-111111111111";
     const K: &str = "0123456789abcdef0123456789abcdef";
 
+    #[cfg(unix)]
+    fn assert_private(path: &Path) {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(path).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+    #[cfg(not(unix))]
+    fn assert_private(_: &Path) {}
+
     #[test]
-    fn mcp_config_carries_the_key_and_is_written_only_for_uuid_sessions() {
+    fn the_key_stays_in_a_private_file_and_out_of_the_mcp_arguments() {
         let dir = tempfile::tempdir().unwrap();
-        let path = write_mcp_config(dir.path(), Path::new("/app/desk"), Path::new("/h/endpoint.json"), S, K).unwrap();
+        let key_file = write_agent_key(dir.path(), S, K).unwrap();
+        assert_eq!(std::fs::read_to_string(&key_file).unwrap(), K);
+        assert_private(&key_file);
+        let path = write_mcp_config(dir.path(), Path::new("/app/desk"), Path::new("/h/endpoint.json"), S, &key_file).unwrap();
         let v: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        assert_eq!(v["mcpServers"]["project-desk"]["args"], json!([crate::agent_mcp::ARG, "/h/endpoint.json", K]));
-        assert!(write_mcp_config(dir.path(), Path::new("/a"), Path::new("/e"), "../x", K).is_err());
-        assert!(write_mcp_config(dir.path(), Path::new("/a"), Path::new("/e"), S, "not-a-key").is_err());
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
-        }
+        assert_eq!(v["mcpServers"]["project-desk"]["args"], json!([crate::agent_mcp::ARG, "/h/endpoint.json", key_file]));
+        assert!(!v.to_string().contains(K));
+        assert_private(&path);
+        assert!(write_agent_key(dir.path(), "../x", K).is_err());
+        assert!(write_agent_key(dir.path(), S, "not-a-key").is_err());
+        assert!(write_mcp_config(dir.path(), Path::new("/a"), Path::new("/e"), "../x", &key_file).is_err());
         remove_mcp_config(dir.path(), "../x");
         remove_mcp_config(dir.path(), S);
-        assert!(!path.exists());
+        assert!(!path.exists() && !key_file.exists());
     }
 
     #[test]
@@ -449,7 +472,7 @@ mod tests {
         reset_mcp_dir(&dir).unwrap();
         assert!(!stale.exists());
         assert!(dir.is_dir());
-        let path = write_mcp_config(&dir, Path::new("/app/desk"), Path::new("/h/e.json"), S, K).unwrap();
+        let path = write_mcp_config(&dir, Path::new("/app/desk"), Path::new("/h/e.json"), S, Path::new("/h/mcp/k.key")).unwrap();
         assert!(path.exists());
         // A missing directory is created too.
         reset_mcp_dir(&root.path().join("other")).unwrap();
@@ -458,21 +481,23 @@ mod tests {
 
     #[test]
     fn codex_override_uses_literal_strings_and_rejects_quotes() {
-        let o = mcp_codex_override(Path::new("C:/app/desk.exe"), Path::new("C:/h/e.json"), K).unwrap();
-        assert_eq!(o, format!("mcp_servers.project-desk={{command='C:/app/desk.exe',args=['--project-desk-mcp','C:/h/e.json','{K}'],default_tools_approval_mode='approve'}}"));
-        assert!(mcp_codex_override(Path::new("C:/it's/desk.exe"), Path::new("C:/h/e.json"), K).is_none());
-        assert!(mcp_codex_override(Path::new("C:/a.exe"), Path::new("C:/h/e.json"), S).is_none());
-        assert!(mcp_codex_override(Path::new("C:/a.exe"), Path::new("C:/h/e.json"), "0123456789abcdef0123456789abcd'x").is_none());
+        let key_file = Path::new("C:/h/mcp/s.key");
+        let o = mcp_codex_override(Path::new("C:/app/desk.exe"), Path::new("C:/h/e.json"), key_file).unwrap();
+        assert_eq!(o, "mcp_servers.project-desk={command='C:/app/desk.exe',args=['--project-desk-mcp','C:/h/e.json','C:/h/mcp/s.key'],default_tools_approval_mode='approve'}");
+        assert!(mcp_codex_override(Path::new("C:/it's/desk.exe"), Path::new("C:/h/e.json"), key_file).is_none());
+        assert!(mcp_codex_override(Path::new("C:/a.exe"), Path::new("C:/h/e.json"), Path::new("C:/it's/s.key")).is_none());
         assert!(!codex_mcp_supported(Path::new("C:/it's/desk.exe"), Path::new("C:/h/e.json")));
         assert!(codex_mcp_supported(Path::new("C:/a.exe"), Path::new("C:/h/e.json")));
     }
 
     #[test]
-    fn agent_route_takes_only_the_session_key() {
+    fn agent_route_needs_the_hook_token_and_the_session_key() {
         let keys = AgentKeys::default();
         let key = new_agent_key();
         keys.insert(S, key.clone());
-        assert!(matches!(route(false, "/agent", true, keys.session(&key)), Route::Agent(s) if s == S));
+        assert!(matches!(route(true, "/agent", true, keys.session(&key)), Route::Agent(s) if s == S));
+        // The key alone is not enough: other OS users could see it if it ever reached process arguments.
+        assert!(matches!(route(false, "/agent", true, keys.session(&key)), Route::Forbidden));
         // The hook token every terminal has proves no identity: without the session's key /agent refuses.
         assert!(matches!(route(true, "/agent", true, None), Route::Forbidden));
         assert!(matches!(route(true, "/agent", true, keys.session(&new_agent_key())), Route::Forbidden));
