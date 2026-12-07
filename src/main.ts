@@ -1,10 +1,10 @@
 import { createTerminalFactory, attachWebgl, initWebglRecovery, fitTerminal, reclaimSize, type Runtime } from "./terminal-runtime.ts";
-import { createTerminalLifecycle, type OutputChunk } from "./terminal-lifecycle.ts";
+import { createTerminalLifecycle, type LifecycleRuntime, type OutputChunk } from "./terminal-lifecycle.ts";
 import { createAgentMonitor } from "./agent-monitor.ts";
 import { createAgentUpdates } from "./agent-updates.ts";
 import { createSystemNotifications } from "./system-notifications.ts";
 import { hideSearch, openSearch, setSearchTheme } from "./terminal-search.ts";
-import { removeProjectState, applyPanePreset, savePanePreset, paneDropSide, dropOnPane, isTurnStart, AGENT_INPUT_MODES_RESET, AGENT_EXIT_SETTLE_MS } from "./model.ts";
+import { removeProjectState, applyPanePreset, savePanePreset, paneDropSide, dropOnPane, isTurnStart, isUserKeyInput, AGENT_INPUT_MODES_RESET, AGENT_EXIT_SETTLE_MS } from "./model.ts";
 import { showChanges } from "./changes.ts";
 import { createSidebar } from "./sidebar.ts";
 import { showPalette, actionLabel, bindingLabel, type PaletteAction } from "./actions.ts";
@@ -15,6 +15,8 @@ import type { RemoteStatus } from "./remote/protocol.ts";
 import { createFileDropHandler } from "./file-drop.ts";
 import { createTemplates } from "./templates.ts";
 import { createSubmitter } from "./submit.ts";
+import { createAgentMessaging } from "./agent-messaging.ts";
+import { createAgentProfiles } from "./agent-profiles.ts";
 import { createFileLinks } from "./file-links.ts";
 import { createRemoteBridge } from "./remote-bridge.ts";
 import { createSessionDialogs } from "./session-dialogs.ts";
@@ -61,12 +63,17 @@ import {
   type Status,
   codexHooksFit,
   turnsObservable,
+  agentProfile,
+  agentToolsPossible,
+  agentToolsState,
+  type AgentProfile,
+  type AgentProvider,
 } from "./model.ts";
 import { errorText, type Key, setLang, t, translateDocument } from "./i18n.ts";
 
 const PROVIDER_ICON: Record<Provider, string> = { claude: "✳", codex: "‹›", antigravity: "△", shell: "▣" };
 
-let info: AppInfo = { platform: "windows", hooksEnabled: false, stateFile: "", updates: false, automaticUpdates: false };
+let info: AppInfo = { platform: "windows", hooksEnabled: false, codexAgentTools: false, stateFile: "", updates: false, automaticUpdates: false };
 let state: PersistedState = parseState(null).state;
 const runtimes = new Map<string, Runtime>();
 const statuses = new Map<string, Status>();
@@ -88,6 +95,19 @@ let closingWindow = false;
 const project = (id: string) => state.projects.find((p) => p.id === id);
 const session = (id: string | undefined) => (id ? state.sessions.find((s) => s.id === id) : undefined);
 const statusOf = (id: string): Status => statuses.get(id) ?? (session(id)?.stopped ? "exited" : "sleeping");
+/** Hooks report this session (Codex also needs a project path its hook override can hold). */
+const hooksFor = (s: Session) => {
+  const p = project(s.projectId);
+  return info.hooksEnabled && (s.provider !== "codex" || (p !== undefined && codexHooksFit(info.platform, p.path)));
+};
+/** What the list says about an agent's messaging tools: a restart gives them, or they are not possible. */
+function agentTools(s: Session) {
+  const rt: LifecycleRuntime | undefined = runtimes.get(s.id);
+  return agentToolsState({
+    agent: agentProfile(state, s) !== undefined, running: rt?.running === true, tools: rt?.messagingTools === true,
+    possible: agentToolsPossible(s, { hooks: hooksFor(s), codexAgentTools: info.codexAgentTools }),
+  });
+}
 const contextLabel = (s: Session) => {
   const ctx = statsOf(s)?.contextTokens;
   return ctx ? t("app.context", { n: formatTokens(ctx) }) : "";
@@ -129,23 +149,21 @@ function renderStatusSoon() {
   renderSoon();
 }
 
-/** When the user last typed in each terminal; a repeated Enter must not send their text. */
+/** When the user last pressed a key in each terminal; a repeated Enter must not send their text or act on their keys. */
 const lastTyped = new Map<string, number>();
 const submit = createSubmitter({
   session: id => state.sessions.find(s => s.id === id),
   statusOf,
   running: id => runtimes.get(id)?.running === true,
   typedAt: id => lastTyped.get(id) ?? 0,
-  observable: s => {
-    const p = state.projects.find(x => x.id === s.projectId);
-    const hooks = info.hooksEnabled && (s.provider !== "codex" || (p !== undefined && codexHooksFit(info.platform, p.path)));
-    return turnsObservable(s, hooks);
-  },
+  observable: s => turnsObservable(s, hooksFor(s)),
   write: (id, data) => call("pty_write", { id, data }),
 });
 
 const remote = createRemoteBridge({
   getState: () => state, runtimes, statusOf, toast, save, submit,
+  // The broker only, not onTyped: main's lastTyped is for keys typed into the terminal, which stop the submitter's extra Enters.
+  userInput: id => agentMessaging.userInput(id),
   canPause: s => canPause(s), pauseSession: (s, confirm) => pauseSession(s, confirm), start: (s, focus) => start(s, focus),
   closeSession: s => closeSession(s, false), renderPaneHeads: () => renderPaneHeads(),
   markSessionRead: id => markSessionRead(id), renderSidebar: () => renderSidebar(),
@@ -180,8 +198,10 @@ function setStatus(id: string, next: Status, silent = false) {
       if (statusOf(id) === "agent-exited" && runtimes.get(id) === rt && rt?.running) rt.term.write(AGENT_INPUT_MODES_RESET);
     }, AGENT_EXIT_SETTLE_MS);
   }
-  if (isTurnStart(prev, next)) snapshotTurn(id);
-  const kind = attentionEventKind(prev, next, silent);
+  if (isTurnStart(prev, next)) { snapshotTurn(id); agentMessaging.turnStarted(id); }
+  // Finishes of work agents gave each other: the user hears once, when the chain is done.
+  const quiet = !silent && agentMessaging.quietFinish(id, next);
+  const kind = attentionEventKind(prev, next, silent || quiet);
   const s = session(id);
   if (next === "working" && s?.interrupted) {
     s.interrupted = false;
@@ -196,18 +216,36 @@ function setStatus(id: string, next: Status, silent = false) {
     recordAttention(state, s, kind, crypto.randomUUID(), Date.now(), isWatched(id));
     save();
   }
-  if (!silent && ATTENTION.has(next) && !isWatched(id)) {
+  if (!silent && !quiet && ATTENTION.has(next) && !isWatched(id)) {
     unread.add(id);
     notify(id, next);
     // Mobil zabzučí, len keď pri počítači nesedíš (okno nemá fokus).
-    if (!windowFocused && s) {
-      const p = project(s.projectId);
-      void remote.pushToPhones({ title: `${statusLabel(next)} · ${s.title}`, body: `${p?.name ?? ""} · ${PROVIDER_LABEL[s.provider]}`, id }, next === "needs-you");
-    }
+    if (!windowFocused && s) pushAttention(s, next);
     // macOS: ikona v Docku raz poskočí, keď okno nemá fokus.
     if (next === "needs-you" && !windowFocused && info.platform === "macos") {
       void getCurrentWindow().requestUserAttention(UserAttentionType.Informational).catch(() => {});
     }
+  }
+  renderStatusSoon();
+  agentMessaging.statusChanged();
+}
+
+function pushAttention(s: Session, status: Status) {
+  const p = project(s.projectId);
+  void remote.pushToPhones({ title: `${statusLabel(status)} · ${s.title}`, body: `${p?.name ?? ""} · ${PROVIDER_LABEL[s.provider]}`, id: s.id }, status === "needs-you");
+}
+
+/** A finish agent messaging held back until the agents this session waited for were done. */
+function announceFinished(id: string) {
+  const s = session(id);
+  if (!s) return;
+  const watched = isWatched(id);
+  recordAttention(state, s, "done", crypto.randomUUID(), Date.now(), watched);
+  save();
+  if (!watched) {
+    unread.add(id);
+    void notify(id, "done");
+    if (!windowFocused) pushAttention(s, "done");
   }
   renderStatusSoon();
 }
@@ -229,14 +267,20 @@ const { setupLinks, openEditor, openTextEditor, openFile, openFolder, openFolder
 const createRuntime = createTerminalFactory({
   toast,
   getState: () => state, isMac: () => info.platform === "macos", runtimes, setupLinks, isAppShortcut, handleGlobalKey,
-  isWatched, unread, renderSidebar, notify, select, onTyped: id => { lastTyped.set(id, Date.now()); agentUpdates.input(id); },
+  isWatched, unread, renderSidebar, notify, select, onTyped: id => agentUpdates.input(id),
+  onInput: (id, data) => {
+    // Any key the user presses (Backspace, arrows, Esc too) stops the submitter's extra Enters; terminal replies do not.
+    if (isUserKeyInput(data)) lastTyped.set(id, Date.now());
+    agentMessaging.terminalInput(id, data);
+  },
 });
 const terminalLifecycle = createTerminalLifecycle({
   getState: () => state, getInfo: () => info, runtimes, statuses, unread, agentMonitor,
   isClosing: () => closingWindow, editingId: () => sidebar.editingId(), createRuntime, invoke: call,
   createOutput: () => new Channel<OutputChunk>(), schedule: (callback, delay) => window.setTimeout(callback, delay),
   save, flush: () => saves.flush(), statusOf, setStatus, isWatched, layout, renderSidebar, renderPaneHeads, toast,
-  confirmBox: (...args) => confirmBox(...args), onSpawned: s => agentUpdates.spawned(s),
+  confirmBox: (...args) => confirmBox(...args),
+  onSpawned: s => { agentUpdates.spawned(s); agentMessaging.sessionStarted(s.id); },
 });
 const { start, onExit, closeSession, pauseSession, canPause, forgetRuntime } = terminalLifecycle;
 
@@ -411,6 +455,7 @@ function select(id: string, focus = true) {
   if (selectedProject) refreshBranches(true, [selectedProject.path]);
   s.lastUsedAt = Date.now();
   markSessionRead(id);
+  agentMessaging.seen(id);
   save();
 
   if (!runtimes.has(id) || (!runtimes.get(id)?.running && !s.stopped)) {
@@ -445,6 +490,16 @@ function createSession(p: Project, provider: Provider) {
   const s = addSession(p, provider);
   // Terminál sa spustí hneď a názov sa zatiaľ dá prepísať priamo v zozname.
   sidebar.startRename(s, false);
+  select(s.id);
+}
+
+/** A session created from a profile. Never in the background, so it can get the messaging tools. */
+function createAgent(p: Project, profile: AgentProfile, provider: AgentProvider, title: string) {
+  const s = addSession(p, provider);
+  s.background = false;
+  s.agentProfileId = profile.id;
+  s.title = title;
+  save();
   select(s.id);
 }
 
@@ -728,6 +783,17 @@ const sidebar = createSidebar({
   refreshNotifications: () => notificationCenter.refresh(),
   showChanges: showProjectChanges, newWorktree,
   hasTurn: s => state.settings.turnChanges && turnBases.has(s.id),
+  messaging: {
+    show: p => agentMessaging.show(p),
+    count: id => agentMessaging.count(id), unseen: id => agentMessaging.unseen(id),
+    activity: id => agentMessaging.activity(id), busy: id => agentMessaging.busy(id),
+    stop: id => agentMessaging.stop(id), stopped: id => agentMessaging.stopped(id),
+  },
+  agents: {
+    newAgent: p => agentProfiles.newAgent(p), library: p => agentProfiles.openLibrary(p), assign: s => agentProfiles.assignProfile(s),
+    toolsState: agentTools, role: s => agentProfile(state, s)?.role,
+    hasAgents: id => state.sessions.some(s => s.projectId === id && agentProfile(state, s) !== undefined),
+  },
 });
 function renderSidebar() { sidebar.render(); updateDockBadge(); }
 function refreshBranches(revisit: boolean | number = false, paths?: string[]) { sidebar.refreshBranches(revisit, paths); }
@@ -759,7 +825,20 @@ const { quickSwitch, showImport, showInfo } = createSessionDialogs({
   forgetAgent: id => agentMonitor.forget(id), pollAgents: () => void pollAgents(),
 });
 
-const { openTemplates } = createTemplates({ getState: () => state, runtimes, modal, save, toast, submit });
+const { openTemplates } = createTemplates({ getState: () => state, runtimes, modal, save, toast, submit, userInput: id => agentMessaging.userInput(id) });
+const agentMessaging = createAgentMessaging({
+  getState: () => state, runtimes, statusOf, modal, select, save, renderSidebar, toast, announceFinished, submit,
+  write: (id, data) => call("pty_write", { id, data }),
+  reply: (requestId, result) => call("agent_tool_reply", { requestId, result }),
+});
+const agentProfiles = createAgentProfiles({
+  getState: () => state, modal, confirmBox, save, toast, providerIcons: PROVIDER_ICON, createAgent,
+  // Assigning or deleting a profile changes who is an agent; the broker must know at once.
+  renderSidebar: () => { renderSidebar(); agentMessaging.statusChanged(); },
+  rulesChanged: id => agentMessaging.rulesChanged(id),
+  isWindows: () => info.platform === "windows",
+  running: id => runtimes.get(id)?.running === true,
+});
 
 /** Prepne jazyk bez reštartu: statické texty, zoznam, hlavičky terminálov a vyhľadávania. */
 function applyLanguage() {
@@ -1022,6 +1101,7 @@ async function main() {
 
   await on("pty-exit", e => onExit(e.id, e.code, e.systemShutdown));
   await on("agent-event", onAgentEvent);
+  await on("agent-tool", req => agentMessaging.onRequest(req));
   const fileDrop = createFileDropHandler({
     targets: () => runtimes.values(),
     blocked: () => closingWindow || !$("#overlay").hidden,

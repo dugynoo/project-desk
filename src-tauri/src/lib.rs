@@ -11,6 +11,7 @@ mod fsutil;
 mod git;
 pub mod hooks;
 pub mod hook_relay;
+pub mod agent_mcp;
 mod job;
 mod pty;
 mod remote;
@@ -54,6 +55,8 @@ struct AppInfo {
     /// Aktualizácie hľadá len vydaná verzia, dev build (`tauri.dev.json`) nie.
     updates: bool,
     automatic_updates: bool,
+    /// Codex can get the agent MCP server per launch (no `'` in the executable or endpoint path).
+    codex_agent_tools: bool,
 }
 
 #[derive(Deserialize)]
@@ -70,6 +73,8 @@ struct SpawnArgs {
     shell: Option<String>,
     cols: u16,
     rows: u16,
+    #[serde(default)]
+    agent: bool,
 }
 
 #[tauri::command]
@@ -81,6 +86,7 @@ fn app_info(app: tauri::AppHandle, state: State<'_, AppState>) -> AppInfo {
         updates: !cfg!(debug_assertions)
             && !app.config().identifier.ends_with(".dev"),
         automatic_updates: updates::automatic_updates(),
+        codex_agent_tools: state.hooks.as_ref().is_some_and(|h| hooks::codex_mcp_supported(&h.executable, &h.endpoint_path)),
     }
 }
 
@@ -124,6 +130,20 @@ fn shutdown_defer(app: tauri::AppHandle, id: String) -> bool {
     shutdown::defer(&app, &id)
 }
 
+/// The variable that gives an agent session its messaging tools. A Claude agent's command already
+/// ends with `--mcp-config` naming it, so a config that cannot be written fails the launch instead of
+/// starting Claude with an option error.
+fn agent_tools_env(h: &hooks::HookServer, provider: Option<&str>, id: &str) -> Result<Option<(String, String)>, String> {
+    match provider {
+        Some("claude") => hooks::write_mcp_config(&h.mcp_dir, &h.executable, &h.endpoint_path, id)
+            .map(|path| Some((hooks::MCP_CONFIG_ENV.to_owned(), path.to_string_lossy().into_owned())))
+            .map_err(|e| format!("pty.mcpConfigFailed: {e}")),
+        Some("codex") => Ok(hooks::mcp_codex_override(&h.executable, &h.endpoint_path, id)
+            .map(|value| (hooks::CODEX_MCP_ENV.to_owned(), value))),
+        _ => Ok(None),
+    }
+}
+
 #[tauri::command]
 async fn pty_spawn(
     app: tauri::AppHandle,
@@ -145,6 +165,10 @@ async fn pty_spawn(
         env.push((hooks::PORT_ENV.to_owned(), h.port.to_string()));
         env.push((hooks::SETTINGS_ENV.to_owned(), h.settings_path.to_string_lossy().into_owned()));
         env.push((hooks::CODEX_HOOKS_ENV.to_owned(), hooks::codex_hooks_override(&h.executable, Path::new(&args.cwd))));
+        // Agent messaging tools only for sessions the frontend marks as agent sessions.
+        if args.agent && uuid::Uuid::parse_str(&args.id).is_ok() {
+            env.extend(agent_tools_env(h, args.provider.as_deref(), &args.id)?);
+        }
     }
     let prepared = if args.background {
         if args.provider.as_deref() != Some("claude") || state.hooks.is_none() { return Err("background.unsupportedCommand".into()); }
@@ -334,6 +358,7 @@ async fn pty_kill(state: State<'_, AppState>, id: String) -> Result<(), String> 
     let dir = state.state_file.parent().ok_or_else(|| error::internal("missing state directory"))?.to_owned();
     let owned_id = id.clone();
     tauri::async_runtime::spawn_blocking(move || background::stop(&dir, &owned_id)).await.map_err(error::internal)??;
+    if let Some(h) = &state.hooks { hooks::remove_mcp_config(&h.mcp_dir, &id); }
     state.pty.kill(&id)
 }
 
@@ -451,6 +476,12 @@ fn leaves_drive(candidate: &str) -> bool {
     false
 }
 
+/// Delivers the frontend's answer to a pending agent messaging tool call (matched by request ID).
+#[tauri::command]
+fn agent_tool_reply(request_id: String, result: serde_json::Value) {
+    hooks::agent_tool_reply(&request_id, result);
+}
+
 #[tauri::command]
 async fn agent_retain(state: State<'_, AppState>, active_ids: Vec<String>) -> Result<(), String> {
     let watcher = state.usage.clone();
@@ -560,6 +591,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            agent_tool_reply,
             git::project_branch,
             git::git_snapshot,
             git::git_changes,
@@ -626,6 +658,28 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
+    fn hook_server(mcp_dir: std::path::PathBuf) -> super::hooks::HookServer {
+        super::hooks::HookServer {
+            port: 1, token: "t".into(), settings_path: "/h/settings.json".into(), executable: "/app/desk".into(),
+            endpoint_path: "/h/endpoint.json".into(), mcp_dir,
+        }
+    }
+
+    #[test]
+    fn a_claude_agent_without_its_mcp_config_does_not_launch() {
+        const ID: &str = "11111111-1111-4111-8111-111111111111";
+        let root = tempfile::tempdir().unwrap();
+        let (name, path) = super::agent_tools_env(&hook_server(root.path().join("mcp")), Some("claude"), ID).unwrap().unwrap();
+        assert_eq!(name, super::hooks::MCP_CONFIG_ENV);
+        assert!(std::path::Path::new(&path).is_file());
+        // A file where the directory should be: the config cannot be written.
+        let blocked = root.path().join("blocked");
+        std::fs::write(&blocked, b"").unwrap();
+        let err = super::agent_tools_env(&hook_server(blocked), Some("claude"), ID).unwrap_err();
+        assert!(err.starts_with("pty.mcpConfigFailed: "), "{err}");
+        assert_eq!(super::agent_tools_env(&hook_server(root.path().join("mcp")), Some("antigravity"), ID), Ok(None));
+    }
+
     #[test]
     fn resolve_dir_finds_only_directories() {
         let root = std::env::temp_dir().join(format!("project-desk-dir-test-{}", uuid::Uuid::new_v4()));

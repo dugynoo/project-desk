@@ -12,10 +12,12 @@ interface Dependencies {
   toast(message: string): void;
   /** Paste and send as a prompt (`submit.ts`). */
   submit(id: string, text: string): Promise<void>;
+  /** The user's own text goes into the session (agent messaging: the turn is the user's, a half-written prompt waits). */
+  userInput(id: string): void;
 }
 
 /** Prompt templates: the picker, the editor and pasting into the active terminal. */
-export function createTemplates({ getState, runtimes, modal, save, toast, submit }: Dependencies) {
+export function createTemplates({ getState, runtimes, modal, save, toast, submit, userInput }: Dependencies) {
   const project = (id: string) => getState().projects.find(p => p.id === id);
   const session = (id: string | undefined): Session | undefined => (id ? getState().sessions.find(s => s.id === id) : undefined);
 
@@ -24,6 +26,7 @@ export function createTemplates({ getState, runtimes, modal, save, toast, submit
     const id = getState().ui.activeSessionId;
     const rt = id ? runtimes.get(id) : undefined;
     if (!id || !rt?.running) return toast(t("tpl.needSession"));
+    userInput(id);
     const sent = tpl.send ? submit(id, tpl.text) : call("pty_write", { id, data: pasteSequence(tpl.text) });
     sent.catch((e) => toast(errorText(e)));
     rt.term.focus();

@@ -54,8 +54,10 @@ export function openActionMenu(anchor: HTMLButtonElement, actions: MenuAction[],
   return close;
 }
 
-export function openSessionMenu(anchor: HTMLButtonElement, defaultProvider: Provider, choose: (provider: Provider) => void, importExisting?: () => void, onClose?: () => void) {
+export function openSessionMenu(anchor: HTMLButtonElement, defaultProvider: Provider, choose: (provider: Provider) => void, importExisting?: () => void, onClose?: () => void,
+  agents?: { newAgent(): void; library(): void }) {
   const actions: MenuAction[] = PROVIDERS.filter(p => p !== defaultProvider).map(p => ({ label: PROVIDER_LABEL[p], run: () => choose(p) }));
+  if (agents) actions.push({ label: t("agents.newAgent"), separator: true, run: agents.newAgent }, { label: t("agents.library"), run: agents.library });
   if (importExisting) actions.push({ label: t("import.open"), separator: true, run: importExisting });
   return openActionMenu(anchor, actions, onClose);
 }

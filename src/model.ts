@@ -33,6 +33,18 @@ export interface Project {
   pinned?: boolean;
   /** Priečinok je Git worktree vytvorený z appky; pri odstránení projektu ponúkne zmazať aj ten. */
   worktree?: boolean;
+  /** Agent profiles of this project (name, role, rules, provider). */
+  agentProfiles?: AgentProfile[];
+}
+
+export type AgentProvider = "claude" | "codex";
+
+export interface AgentProfile {
+  id: string;
+  name: string;
+  role: string;
+  rules: string;
+  provider: AgentProvider;
 }
 
 /** Text, ktorý sa vloží do terminálu ako prompt. Bez `projectId` platí pre všetky projekty. */
@@ -70,6 +82,8 @@ export interface Session {
   hidden?: boolean;
   /** Používateľ ju ručne označil ako neprečítanú; zruší sa pri otvorení. */
   markedUnread?: boolean;
+  /** Profile (of the session's own project) this session runs as. */
+  agentProfileId?: string;
   exitCode?: number | null;
   createdAt: number;
   lastUsedAt: number;
@@ -237,8 +251,14 @@ export function parseState(raw: string | null | undefined): { state: PersistedSt
 
   for (const p of Array.isArray(data.projects) ? data.projects : []) {
     if (isObj(p) && str(p.id) && str(p.name) && str(p.path)) {
+      const profiles: AgentProfile[] = [];
+      for (const raw of Array.isArray(p.agentProfiles) ? p.agentProfiles : []) {
+        const profile = parseProfile(raw);
+        if (profile && !profiles.some((x) => x.id === profile.id) && !profileNameTaken(profiles, profile.name)) profiles.push(profile);
+      }
       state.projects.push({ id: p.id, name: p.name, path: p.path, collapsed: p.collapsed === true, pinned: p.pinned === true,
-        ...(p.worktree === true ? { worktree: true } : {}) });
+        ...(p.worktree === true ? { worktree: true } : {}),
+        ...(profiles.length ? { agentProfiles: profiles } : {}) });
     } else dropped++;
   }
   const projectIds = new Set(state.projects.map((p) => p.id));
@@ -276,6 +296,7 @@ export function parseState(raw: string | null | undefined): { state: PersistedSt
         interrupted: s.interrupted === true,
         hidden: s.hidden === true,
         markedUnread: s.markedUnread === true || undefined,
+        ...(agentProfileIdFits(state, s) ? { agentProfileId: s.agentProfileId as string } : {}),
         exitCode: typeof s.exitCode === "number" && Number.isInteger(s.exitCode) ? s.exitCode : undefined,
         lastStartAt: typeof s.lastStartAt === "number" ? s.lastStartAt : undefined,
         createdAt: num(s.createdAt, Date.now()),
@@ -449,11 +470,23 @@ export function withoutNoDaemon(command: string): string {
   return command.replace(/(^|\s)--no-daemon(?=\s|$)/g, "");
 }
 
+/** Pre-approves only Project Desk's own MCP tools for a Claude agent (verified on Claude Code 2.1.337). */
+const CLAUDE_ALLOW = "--allowedTools mcp__project-desk";
+
+/** Whether a session can get the messaging tools: needs hooks, not background, and for Codex a usable MCP override. */
+export function agentToolsPossible(
+  s: Pick<Session, "provider" | "background">,
+  o: { hooks: boolean; codexAgentTools: boolean },
+): boolean {
+  return !s.background && o.hooks && (s.provider === "claude" || (s.provider === "codex" && o.codexAgentTools));
+}
+
 export function agentCommand(
   s: Session,
   settings: Settings,
   platform: Platform,
   hooksEnabled: boolean,
+  messaging = false,
 ): string | undefined {
   if (s.provider === "shell") return undefined;
   if (s.provider === "antigravity") {
@@ -464,8 +497,10 @@ export function agentCommand(
     // SessionStart hook len pre toto spustenie (`-c`), aby Desk poznal ID aj po /resume.
     // Windows override uses TOML literal strings to survive legacy PowerShell argument passing.
     const hooks = hooksEnabled ? ` -c ${envRef(platform, "PROJECT_DESK_CODEX_HOOKS")}` : "";
-    if (!s.started) return (settings.codexCommand.trim() || "codex") + hooks;
-    const resume = (settings.codexResumeCommand.trim() || "codex resume") + hooks;
+    // Desk's MCP server (messaging tools) for this launch only; Codex pre-approval lives in the override itself.
+    const mcp = hooksEnabled && messaging ? ` -c ${envRef(platform, "PROJECT_DESK_CODEX_MCP")}` : "";
+    if (!s.started) return (settings.codexCommand.trim() || "codex") + hooks + mcp;
+    const resume = (settings.codexResumeCommand.trim() || "codex resume") + hooks + mcp;
     // So známym ID sa otvorí presne tá konverzácia, inak Codex ukáže výber.
     return isUuid(s.agentSessionId) ? `${resume} ${s.agentSessionId}` : resume;
   }
@@ -474,6 +509,8 @@ export function agentCommand(
   const id = s.agentSessionId;
   if (isUuid(id)) parts.push(s.hasConversation ? `--resume ${id}` : `--session-id ${id}`);
   if (hooksEnabled) parts.push(`--settings ${envRef(platform, "PROJECT_DESK_HOOK_SETTINGS")}`);
+  // `--mcp-config` takes a variable number of values, so it stays last; the allow-list precedes it.
+  if (hooksEnabled && messaging && !s.background) parts.push(`${CLAUDE_ALLOW} --mcp-config ${envRef(platform, "PROJECT_DESK_MCP_CONFIG")}`);
   return parts.join(" ");
 }
 
@@ -551,6 +588,91 @@ export function renameSession(state: PersistedState, id: string, title: string):
   return true;
 }
 
+export const ROLE_MAX = 200;
+
+/** A profile role is one line of the user's words; empty means none. */
+export function normalizeRole(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const role = value.replace(/\s+/g, " ").trim().slice(0, ROLE_MAX).trim();
+  return role || undefined;
+}
+
+export const PROFILE_NAME_MAX = 60;
+export const RULES_MAX = 4000;
+
+export function normalizeProfileName(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const name = value.replace(/\s+/g, " ").trim().slice(0, PROFILE_NAME_MAX).trim();
+  return name || undefined;
+}
+
+export function normalizeRules(value: unknown): string {
+  return typeof value === "string" ? value.replace(/\r\n/g, "\n").trim().slice(0, RULES_MAX).trim() : "";
+}
+
+export function parseProfile(raw: unknown): AgentProfile | undefined {
+  if (!isObj(raw) || !isUuid(raw.id) || (raw.provider !== "claude" && raw.provider !== "codex")) return undefined;
+  const name = normalizeProfileName(raw.name);
+  const role = normalizeRole(raw.role);
+  if (!name || !role) return undefined;
+  return { id: raw.id, name, role, rules: normalizeRules(raw.rules), provider: raw.provider };
+}
+
+export function profileNameTaken(profiles: readonly AgentProfile[], name: string, exceptId?: string): boolean {
+  const key = name.toLowerCase();
+  return profiles.some((p) => p.id !== exceptId && p.name.toLowerCase() === key);
+}
+
+/** `base`, else `base 2`, `base 3`...; the base is trimmed so the result fits `max`. */
+export function numberedName(taken: (name: string) => boolean, base: string, max = PROFILE_NAME_MAX): string {
+  if (base.length <= max && !taken(base)) return base;
+  for (let n = 2; ; n++) {
+    const suffix = ` ${n}`;
+    const name = base.slice(0, Math.max(0, max - suffix.length)).trimEnd() + suffix;
+    if (!taken(name)) return name;
+  }
+}
+
+function agentProfileIdFits(state: PersistedState, s: Record<string, unknown>): boolean {
+  if (!isUuid(s.agentProfileId) || s.background === true || (s.provider !== "claude" && s.provider !== "codex")) return false;
+  const id = s.agentProfileId;
+  return !!state.projects.find((p) => p.id === s.projectId)?.agentProfiles?.some((x) => x.id === id);
+}
+
+/** The profile a session runs as: from its own project, only for non-background claude/codex. */
+export function agentProfile(state: PersistedState, s: Session): AgentProfile | undefined {
+  if ((s.provider !== "claude" && s.provider !== "codex") || s.background || !s.agentProfileId) return undefined;
+  return state.projects.find((p) => p.id === s.projectId)?.agentProfiles?.find((x) => x.id === s.agentProfileId);
+}
+
+/** How many sessions of the project run as the profile (the library's "agents: n"). */
+export function profileUsage(state: PersistedState, projectId: string, profileId: string): number {
+  return state.sessions.filter((s) => s.projectId === projectId && agentProfile(state, s)?.id === profileId).length;
+}
+
+export function copyProfile(source: AgentProfile, into: readonly AgentProfile[], id: string): AgentProfile {
+  return { ...source, id, name: numberedName((n) => profileNameTaken(into, n), source.name) };
+}
+
+/** Removes the profile; sessions that used it become plain sessions. Returns how many. */
+export function deleteProfile(state: PersistedState, projectId: string, profileId: string): number {
+  const project = state.projects.find((p) => p.id === projectId);
+  if (!project?.agentProfiles) return 0;
+  project.agentProfiles = project.agentProfiles.filter((p) => p.id !== profileId);
+  if (!project.agentProfiles.length) delete project.agentProfiles;
+  let cleared = 0;
+  for (const s of state.sessions) {
+    if (s.projectId === projectId && s.agentProfileId === profileId) { delete s.agentProfileId; cleared++; }
+  }
+  return cleared;
+}
+
+export function agentToolsState(o: { agent: boolean; running: boolean; tools: boolean; possible: boolean }): "restart" | "unavailable" | undefined {
+  if (!o.agent) return undefined;
+  if (!o.possible) return "unavailable";
+  return o.running && !o.tools ? "restart" : undefined;
+}
+
 export type Status =
   | "exited"
   | "sleeping"
@@ -569,6 +691,139 @@ export type Status =
 export function isTypedInput(data: string): boolean {
   if (data.startsWith("\x1b[200~")) return true;
   return !data.startsWith("\x1b") && /[^\x00-\x1f\x7f]/.test(data);
+}
+
+const PASTE_START = "\x1b[200~";
+const PASTE_END = "\x1b[201~";
+
+/**
+ * One key the user pressed, or one report the terminal sent, as it affects a half-written prompt:
+ * `add` characters, `delete` one (Backspace), `enter`, `interrupt` (Ctrl+C), `edit` with an unknown
+ * effect (cursor moves, word deletes, other Ctrl keys), a `key` with none (Esc, Page Up, F keys)
+ * and a `reply` (focus, mouse and other terminal reports: no key at all).
+ */
+type InputKey = { kind: "add"; n: number } | { kind: "delete" | "enter" | "interrupt" | "edit" | "key" | "reply" };
+
+/** Arrows, Home and End (CSI or SS3, with or without modifiers) and Delete: they move the cursor or delete after it. */
+function editsAroundCursor(final: string, params: string): boolean {
+  if ("ABCDHF".includes(final)) return true;
+  return final === "~" && ["1", "3", "4", "7", "8"].includes(params.split(";")[0]);
+}
+
+/**
+ * A CSI sequence only the terminal sends: private parameters (`<` SGR mouse, `?` and `>` device
+ * attributes and modes), intermediates (`$y` mode reports), focus reports, the X10 mouse report,
+ * cursor position (`R`), status (`n`) and window (`t`) reports.
+ */
+function csiReply(params: string, intermediates: string, final: string): boolean {
+  if (/^[<=>?]/.test(params) || intermediates) return true;
+  if (params === "" && "IOM".includes(final)) return true;
+  return "Rnt".includes(final);
+}
+
+/** The escape sequence at `i` (data[i] is Esc): where it ends and what it is. */
+function escapeSequence(data: string, i: number): { end: number; key: InputKey } {
+  const next = data[i + 1];
+  // A lone Esc.
+  if (next === undefined) return { end: i + 1, key: { kind: "key" } };
+  // Shift+Enter and Alt+Enter: a newline in the prompt.
+  if (next === "\r" || next === "\n") return { end: i + 2, key: { kind: "add", n: 1 } };
+  // Alt+Backspace deletes a word.
+  if (next === "\x7f" || next === "\b") return { end: i + 2, key: { kind: "edit" } };
+  const rest = data.slice(i);
+  const altKey = { end: i + 1 + String.fromCodePoint(data.codePointAt(i + 1)!).length, key: { kind: "edit" } as InputKey };
+  if (next === "[") {
+    const csi = /^\x1b\[([0-?]*)([ -/]*)([@-~])/.exec(rest);
+    // Alt+[ alone.
+    if (!csi) return altKey;
+    const [all, params, intermediates, final] = csi;
+    // An X10 mouse report carries three raw bytes after `\x1b[M`.
+    const extra = final === "M" && params === "" ? 3 : 0;
+    const kind = csiReply(params, intermediates, final) ? "reply" : editsAroundCursor(final, params) ? "edit" : "key";
+    return { end: Math.min(data.length, i + all.length + extra), key: { kind } };
+  }
+  if (next === "O") {
+    const ss3 = /^\x1bO([0-9;]*)([@-~])/.exec(rest);
+    if (!ss3) return altKey;
+    return { end: i + ss3[0].length, key: { kind: editsAroundCursor(ss3[2], "") ? "edit" : "key" } };
+  }
+  // Terminal replies in OSC, DCS, APC, PM and SOS strings run up to BEL or ST.
+  if ("]P_^X".includes(next)) {
+    const bel = data.indexOf("\x07", i + 2);
+    const st = data.indexOf("\x1b\\", i + 2);
+    if (st >= 0 && (bel < 0 || st < bel)) return { end: st + 2, key: { kind: "reply" } };
+    if (bel >= 0) return { end: bel + 1, key: { kind: "reply" } };
+    return altKey;
+  }
+  // Esc and then a control key: the Esc alone, the key is read next.
+  if (next < " ") return { end: i + 1, key: { kind: "key" } };
+  // Alt+key: Alt+B and Alt+F move the cursor by a word, Alt+D deletes one.
+  return altKey;
+}
+
+/** The keys and terminal reports in one chunk of terminal input (a chunk can hold several). */
+function* inputKeys(data: string): Generator<InputKey> {
+  let i = 0;
+  while (i < data.length) {
+    const c = data[i];
+    if (data.startsWith(PASTE_START, i)) {
+      const end = data.indexOf(PASTE_END, i + PASTE_START.length);
+      const pasted = data.slice(i + PASTE_START.length, end < 0 ? data.length : end);
+      yield { kind: "add", n: Math.max(1, [...pasted].length) };
+      i = end < 0 ? data.length : end + PASTE_END.length;
+      continue;
+    }
+    if (c === "\x1b") {
+      const sequence = escapeSequence(data, i);
+      yield sequence.key;
+      i = sequence.end;
+      continue;
+    }
+    i++;
+    if (c === "\r") yield { kind: "enter" };
+    else if (c === "\x03") yield { kind: "interrupt" };
+    else if (c === "\x7f" || c === "\b") yield { kind: "delete" };
+    else if (c === "\n") yield { kind: "add", n: 1 };
+    else if (c < " ") yield { kind: "edit" };
+    else {
+      // The rest of a surrogate pair.
+      if (c >= "\ud800" && c <= "\udbff" && data[i] >= "\udc00" && data[i] <= "\udfff") i++;
+      yield { kind: "add", n: 1 };
+    }
+  }
+}
+
+/**
+ * Approximate length of the user's half-written prompt after one chunk of terminal input, read key
+ * by key. `Infinity`: unknown, and Backspace may then delete nothing. That happens after a cursor
+ * move, a key that deletes or edits an unknown amount, and Enter on a draft: Enter does not always
+ * send the prompt (backslash Enter is a newline in Claude Code, Enter can accept a completion), and
+ * a prompt that is sent starts a turn, which clears the draft. Such keys on an empty prompt start
+ * no draft. Terminal reports (focus, mouse, replies) and Esc change nothing.
+ * `mode`: what the agent is doing. `idle`: Ctrl+C clears the input. `turn`: Ctrl+C only interrupts
+ * the turn and the text stays. `dialog` (it asks the user, or runs a tool the user approved): the
+ * input may be the dialog's or the prompt's, so Backspace and Ctrl+C never lower or clear the draft;
+ * Enter on a draft makes it unknown as elsewhere (it may accept a completion that lengthens it).
+ */
+export function draftAfterInput(length: number, data: string, mode: "idle" | "turn" | "dialog" = "idle"): number {
+  let n = length;
+  for (const key of inputKeys(data)) {
+    if (key.kind === "add") n += key.n;
+    else if (key.kind === "edit" || key.kind === "enter") { if (n > 0) n = Infinity; }
+    else if (mode === "dialog") continue;
+    else if (key.kind === "delete") n = Math.max(0, n - 1);
+    else if (key.kind === "interrupt") { if (n > 0) n = mode === "turn" ? Infinity : 0; }
+  }
+  return n;
+}
+
+/**
+ * The chunk holds a key the user pressed (also Backspace, arrows, Esc, Ctrl keys, Enter, a paste),
+ * not only terminal replies (focus, mouse, cursor position, device attributes, OSC/DCS/APC strings).
+ */
+export function isUserKeyInput(data: string): boolean {
+  for (const key of inputKeys(data)) if (key.kind !== "reply") return true;
+  return false;
 }
 
 /** Reštart na novú verziu agenta nesmie nič stratiť ani prerušiť: len nečinná, práve nesledovaná
@@ -821,14 +1076,16 @@ const TURN_STATUSES: ReadonlySet<Status> = new Set(["working", "needs-you", "bac
  * started and nobody typed in the terminal. A new Codex reports its conversation as the first
  * prompt starts. An agent that was already working only queues the text, so its submit cannot
  * be told apart and Enter is not repeated; it could also confirm a question there.
+ * `anyProvider`: any agent, under the same conditions; agent-message notices use it, because a
+ * Claude that has just resumed may still be loading its conversation and lose the first Enter.
  */
 export function shouldRetrySubmit(
   provider: Provider,
   before: { status: Status; agentSessionId?: string },
   now: { status: Status; agentSessionId?: string },
-  o: { typed: boolean; observable: boolean },
+  o: { typed: boolean; observable: boolean; anyProvider?: boolean },
 ): boolean {
-  if (!SLOW_PASTE.has(provider) || o.typed || !o.observable) return false;
+  if ((!o.anyProvider && !SLOW_PASTE.has(provider)) || o.typed || !o.observable) return false;
   if (TURN_STATUSES.has(before.status) || TURN_STATUSES.has(now.status)) return false;
   return now.agentSessionId === before.agentSessionId;
 }

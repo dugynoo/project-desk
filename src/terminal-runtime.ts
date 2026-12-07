@@ -184,11 +184,13 @@ interface Dependencies {
   select: (id: string, focus?: boolean) => void;
   /** Text the user typed or pasted (not terminal replies such as focus reports). */
   onTyped?: (id: string) => void;
+  /** Every chunk of input written to the session's process (keys, pastes and terminal replies), before it is written. */
+  onInput?: (id: string, data: string) => void;
 }
 
 /** Owns xterm construction and input events; process lifetime is managed separately. */
 export function createTerminalFactory({ toast, getState, isMac, runtimes, setupLinks, isAppShortcut, handleGlobalKey,
-  isWatched, unread, renderSidebar, notify, select, onTyped }: Dependencies) {
+  isWatched, unread, renderSidebar, notify, select, onTyped, onInput }: Dependencies) {
   return function createRuntime(s: Session): Runtime {
     const pane = el("div", "pane");
     const head = el("div", "pane-head");
@@ -235,6 +237,11 @@ export function createTerminalFactory({ toast, getState, isMac, runtimes, setupL
         }
       });
     };
+    /** Input from the terminal: reported, then written. */
+    const input = (data: string) => {
+      onInput?.(s.id, data);
+      writeInput(data);
+    };
 
     // In the alternate screen or with mouse tracking (Codex TUI, vim), xterm.js 6 turns each wheel event
     // into a single arrow key or wheel report, so one mouse notch moves just one line. Replay the event
@@ -275,7 +282,7 @@ export function createTerminalFactory({ toast, getState, isMac, runtimes, setupL
       if (mod && e.key.toLowerCase() === "v") return false;
       // Shift+Enter = nový riadok v Claude Code (rovnako ako Alt+Enter).
       if (e.key === "Enter" && e.shiftKey && !e.ctrlKey && !e.metaKey) {
-        writeInput("\x1b\r");
+        input("\x1b\r");
         e.preventDefault();
         return false;
       }
@@ -284,7 +291,7 @@ export function createTerminalFactory({ toast, getState, isMac, runtimes, setupL
 
     term.onData((data) => {
       if (isTypedInput(data)) onTyped?.(s.id);
-      writeInput(data);
+      input(data);
     });
     // Zmena rozmerov na desktope (aj z fitTerminal) posiela veľkosť sama, takže vráti aj nárok od mobilu.
     term.onResize(({ cols, rows }) => {

@@ -51,6 +51,19 @@ interface SidebarDependencies {
   showChanges(project: Project, session?: Session): void;
   hasTurn(session: Session): boolean;
   newWorktree(project: Project): void;
+  /** Messages between agents (sessions with a profile) of a project. */
+  messaging: {
+    show(project: Project): void; count(projectId: string): number; unseen(sessionId: string): number;
+    activity(sessionId: string): { kind: "held" | "waits" | "task" | "answer"; text: string; hint: string } | undefined;
+    busy(projectId: string): boolean; stop(projectId: string): void; stopped(projectId: string): boolean;
+  };
+  /** Agent profiles: the dialogs, and what the list shows under an agent. */
+  agents: {
+    newAgent(project: Project): void; library(project: Project): void; assign(session: Session): void;
+    toolsState(session: Session): "restart" | "unavailable" | undefined;
+    role(session: Session): string | undefined;
+    hasAgents(projectId: string): boolean;
+  };
 }
 
 /** Owns sidebar DOM and transient interaction state; application state stays with the caller. */
@@ -341,7 +354,8 @@ export function createSidebar(deps: SidebarDependencies) {
         closeSessionMenu?.();
         if (!wasOpen) {
           sidebarMenuOpen = true;
-          closeSessionMenu = openSessionMenu(more, getState().settings.defaultProvider, (provider) => void createSession(p, provider), () => showImport(p), sidebarMenuClosed);
+          closeSessionMenu = openSessionMenu(more, getState().settings.defaultProvider, (provider) => void createSession(p, provider), () => showImport(p), sidebarMenuClosed,
+            { newAgent: () => deps.agents.newAgent(p), library: () => deps.agents.library(p) });
         }
       });
       more.setAttribute("aria-haspopup", "menu");
@@ -443,7 +457,27 @@ export function createSidebar(deps: SidebarDependencies) {
             mark.title = t("session.interruptedHint");
             sub.append(mark);
           }
+          const incoming = deps.messaging.unseen(s.id);
+          if (incoming) {
+            const mark = el("span", "messaging-badge", ` · ✉ ${incoming}`);
+            mark.title = t("messaging.unread", { n: incoming });
+            sub.append(mark);
+          }
           body.append(sub);
+          const role = deps.agents.role(s);
+          if (role) {
+            const line = el("div", "sub messaging-role", `⇄ ${role}`);
+            line.title = role;
+            body.append(line);
+          }
+          const tools = deps.agents.toolsState(s);
+          if (tools) body.append(el("div", `sub agent-tools ${tools}`, t(tools === "restart" ? "agents.restartHint" : "agents.noTools")));
+          const exchange = deps.messaging.activity(s.id);
+          if (exchange) {
+            const line = el("div", `sub messaging-activity ${exchange.kind}`, exchange.text);
+            line.title = exchange.hint;
+            body.append(line);
+          }
           const actions = el("span", "row-actions");
           if (!runtimes.get(s.id)?.running) {
             const restart = iconButton("↻", t("session.restart"), () => void start(s));
@@ -452,6 +486,7 @@ export function createSidebar(deps: SidebarDependencies) {
           const sessionActions = () => [
             { label: t("session.rename"), run: () => startRename(s) },
             { label: t("session.info"), run: () => showInfo(s) },
+            ...(s.provider === "claude" || s.provider === "codex" ? [{ label: t("agents.assign"), run: () => deps.agents.assign(s) }] : []),
             ...(deps.hasTurn(s) ? [{ label: t("session.turnChanges"), run: () => deps.showChanges(p, s) }] : []),
             { label: t(isUnread ? "session.markRead" : "session.markUnread"), run: () => isUnread ? markRead(s.id) : markUnread(s.id) },
             { label: t(s.hidden ? "session.unhide" : "session.hide"), run: () => { s.hidden = !s.hidden; save(); renderSidebar(); } },
@@ -479,6 +514,22 @@ export function createSidebar(deps: SidebarDependencies) {
           toggle.setAttribute("aria-expanded", String(open));
           toggle.onclick = () => { if (open) showHidden.delete(p.id); else showHidden.add(p.id); renderSidebar(); };
           box.append(toggle);
+        }
+        // The messages row: projects with an agent or with messages in this run.
+        if (!attentionOnly && (deps.messaging.count(p.id) > 0 || deps.agents.hasAgents(p.id))) {
+          const feed = el("button", "hidden-toggle", t("messaging.row", { n: deps.messaging.count(p.id) }));
+          // After "Stop agents": no messages until the user types in one of the project's sessions.
+          if (deps.messaging.stopped(p.id)) feed.append(el("span", "messaging-stopped", ` · ${t("messaging.stoppedRow")}`));
+          feed.dataset.focusId = `messaging-${p.id}`;
+          feed.onclick = () => deps.messaging.show(p);
+          box.append(feed);
+          if (deps.messaging.busy(p.id)) {
+            const stop = el("button", "hidden-toggle messaging-stop", t("messaging.stop"));
+            stop.title = t("messaging.stopHint");
+            stop.dataset.focusId = `messaging-stop-${p.id}`;
+            stop.onclick = () => deps.messaging.stop(p.id);
+            box.append(stop);
+          }
         }
         if (!attentionOnly) for (const view of getState().savedLayouts.filter(l => l.projectId === p.id)) {
           const item = el("div", "project-view");

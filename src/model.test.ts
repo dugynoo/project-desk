@@ -2,7 +2,16 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   isTurnStart,
+  normalizeRole,
+  numberedName,
+  copyProfile,
+  deleteProfile,
+  agentProfile,
+  profileUsage,
+  agentToolsState,
   diffLines,
+  draftAfterInput,
+  isUserKeyInput,
   appWheelSteps,
   fileOpenTarget,
   remoteChatSources,
@@ -28,6 +37,7 @@ import {
   observeSession,
   sessionDiagnostics,
   agentCommand,
+  agentToolsPossible,
   withoutNoDaemon,
   archiveSession,
   busyAgents,
@@ -638,6 +648,69 @@ test("Enter sa zopakuje, len kým pomalý agent nezačal ťah a nikto nepísal",
     "pracujúci agent text len zaradil, odoslanie sa rozpoznať nedá");
   assert.equal(shouldRetrySubmit("codex", idle, idle, { ...ok, typed: true }), false, "Enter by odoslal rozpísaný text");
   assert.equal(shouldRetrySubmit("codex", idle, idle, { ...ok, observable: false }), false, "bez sledovania stavu naslepo nie");
+});
+
+test("draft length follows typing, deleting and sending, and gives up on cursor moves", () => {
+  assert.equal(draftAfterInput(0, "abc"), 3);
+  assert.equal(draftAfterInput(3, "\x7f\x7f\x7f"), 0);
+  assert.equal(draftAfterInput(0, "\x7f"), 0, "never below 0");
+  // Enter may leave the text in the input (backslash Enter, a completion); a turn start clears it.
+  assert.equal(draftAfterInput(2, "\r"), Infinity, "Enter does not always send the prompt");
+  assert.equal(draftAfterInput(0, "\r"), 0);
+  assert.equal(draftAfterInput(0, "x\\\r"), Infinity, "backslash Enter is a newline in Claude Code");
+  assert.equal(draftAfterInput(5, "\x03"), 0, "Ctrl+C clears the input of an idle agent");
+  assert.equal(draftAfterInput(Infinity, "\x03"), 0);
+  assert.equal(draftAfterInput(5, "\x03", "turn"), Infinity, "while a turn runs Ctrl+C only interrupts it");
+  assert.equal(draftAfterInput(0, "\x03", "turn"), 0);
+  // While the agent waits on a dialog or runs an approved tool: text counts, keys that lower or clear it do not.
+  assert.equal(draftAfterInput(0, "abc", "dialog"), 3);
+  assert.equal(draftAfterInput(3, "\x7f\x7f\x7f", "dialog"), 3, "Backspace may answer the dialog");
+  assert.equal(draftAfterInput(3, "\r", "dialog"), Infinity, "Enter may accept a completion and lengthen the prompt");
+  assert.equal(draftAfterInput(0, "\r", "dialog"), 0, "Enter that answers the dialog over an empty prompt");
+  assert.equal(draftAfterInput(3, "\x03", "dialog"), 3);
+  assert.equal(draftAfterInput(0, "\x1b[200~hi\x1b[201~\x1b\r", "dialog"), 3);
+  assert.equal(draftAfterInput(2, "\x1b[D", "dialog"), Infinity);
+  assert.equal(draftAfterInput(0, "\x1b[D", "dialog"), 0);
+  assert.equal(draftAfterInput(2, "\x1b[D"), Infinity, "after a cursor move Backspace may delete nothing");
+  assert.equal(draftAfterInput(0, "\x1b[A"), 0, "navigation alone starts no draft");
+  assert.equal(draftAfterInput(Infinity, "\x7f"), Infinity);
+  assert.equal(draftAfterInput(2, "\x1b[I"), 2, "focus report");
+  assert.equal(draftAfterInput(0, "\x1b[200~hello\x1b[201~"), 5);
+  assert.equal(draftAfterInput(1, "\x1b\r"), 2, "Shift+Enter is a newline in the prompt");
+  assert.equal(draftAfterInput(0, "ab\x7f"), 1, "one chunk, several keys");
+  // More editing keys whose effect is unknown, and input that is no key at all.
+  for (const key of ["\x1b[1;5D", "\x1bOH", "\x1b[3~", "\x1b[1~", "\x1b\x7f", "\t", "\x15", "\x17", "\x0b", "\x19", "\x1bb"]) {
+    assert.equal(draftAfterInput(1, key), Infinity, JSON.stringify(key));
+    assert.equal(draftAfterInput(0, key), 0, JSON.stringify(key));
+  }
+  for (const reply of ["\x1b[O", "\x1b[<0;10;5M", "\x1b[M !!", "\x1b[5~", "\x1b", "\x1b]11;rgb:1e1e/1e1e/1e1e\x1b\\", "\x1bP>|xterm.js(6.0.0)\x1b\\", "\x1b[?1;2c"]) {
+    assert.equal(draftAfterInput(2, reply), 2, JSON.stringify(reply));
+    assert.equal(draftAfterInput(0, reply), 0, JSON.stringify(reply));
+  }
+  assert.equal(draftAfterInput(0, "\x1b[200~\x1b[201~"), 1, "a paste counts at least one character");
+  assert.equal(draftAfterInput(0, "\n"), 1, "Ctrl+J is a newline");
+  assert.equal(draftAfterInput(0, "😀é"), 2);
+});
+
+test("keys the user pressed are told apart from terminal replies", () => {
+  for (const key of ["a", "\x1b[200~x\x1b[201~", "\x7f", "\b", "\r", "\x03", "\t", "\x15", "\x1b", "\x1b\r", "\x1b\x7f", "\x1bb",
+    "\x1b[A", "\x1b[1;5D", "\x1bOH", "\x1bOP", "\x1b[3~", "\x1b[5~", "\x1b[Z", "\x1b[Ia"]) {
+    assert.equal(isUserKeyInput(key), true, JSON.stringify(key));
+  }
+  for (const reply of ["", "\x1b[I", "\x1b[O", "\x1b[<0;10;5M", "\x1b[<0;10;5m", "\x1b[M !!", "\x1b]11;rgb:1e1e/1e1e/1e1e\x1b\\",
+    "\x1b]10;rgb:ffff/ffff/ffff\x07", "\x1bP>|xterm.js(6.0.0)\x1b\\", "\x1b_Gi=1;OK\x1b\\", "\x1b[12;5R", "\x1b[?1;2c", "\x1b[>0;276;0c",
+    "\x1b[0n", "\x1b[?2004;1$y", "\x1b[8;24;80t", "\x1b[I\x1b[O"]) {
+    assert.equal(isUserKeyInput(reply), false, JSON.stringify(reply));
+  }
+});
+
+test("a notice may repeat Enter for Claude too, under the same conditions", () => {
+  const done = { status: "done" as const, agentSessionId: "a" };
+  const ok = { typed: false, observable: true };
+  assert.equal(shouldRetrySubmit("claude", done, done, { ...ok, anyProvider: true }), true);
+  assert.equal(shouldRetrySubmit("claude", done, done, ok), false, "templates and phone prompts keep one Enter");
+  assert.equal(shouldRetrySubmit("claude", done, done, { ...ok, anyProvider: true, typed: true }), false, "Enter would send the user's text");
+  assert.equal(shouldRetrySubmit("claude", done, { ...done, status: "working" }, { ...ok, anyProvider: true }), false, "the turn started");
 });
 
 test("začiatok ťahu Desk vidí cez hooky alebo známy session súbor Codexu", () => {
@@ -1465,4 +1538,115 @@ test("old GPU crashes expire", () => {
 
 test("WebGL retries outlast Chromium's two-minute block after a repeated GPU crash", () => {
   assert.ok(WEBGL_RETRY_DELAYS_MS.reduce((a, b) => a + b, 0) > 3 * 60_000);
+});
+
+test("rola profilu je jeden riadok používateľa", () => {
+  assert.equal(normalizeRole("  Reviewer:\n  robí len review  "), "Reviewer: robí len review");
+  assert.equal(normalizeRole("   "), undefined);
+  assert.equal(normalizeRole(42), undefined);
+  assert.equal(normalizeRole("x".repeat(300))?.length, 200);
+});
+
+const P1 = "11111111-1111-4111-8111-111111111111", P2 = "22222222-2222-4222-8222-222222222222";
+const profile = (o = {}) => ({ id: P1, name: "Reviewer", role: "Reviewer: robí review", rules: "R", provider: "codex", ...o });
+
+test("profily agentov prežijú uloženie a neplatné vypadnú", () => {
+  const raw = { projects: [{ id: "p", name: "P", path: "/p", agentProfiles: [
+    profile({ name: "  Re  viewer ", role: "a\n b", rules: "x\r\ny  " }),
+    profile({ id: "nie-uuid" }), profile({ id: P2, name: "RE viewer" }), profile({ id: P2, name: "" }),
+    profile({ id: P2, name: "Iný", role: " " }), profile({ id: P2, name: "AGY", provider: "antigravity" }),
+    profile({ id: P2, name: "Dlhý", rules: "r".repeat(5000) }),
+  ] }], sessions: [] };
+  const p = parseState(JSON.stringify(raw)).state.projects[0];
+  assert.deepEqual(p.agentProfiles?.map(x => x.name), ["Re viewer", "Dlhý"]);
+  assert.equal(p.agentProfiles?.[0].role, "a b");
+  assert.equal(p.agentProfiles?.[0].rules, "x\ny");
+  assert.equal(p.agentProfiles?.[1].rules.length, 4000);
+});
+
+test("state without profiles round-trips without new keys", () => {
+  const raw = { projects: [{ id: "p", name: "P", path: "/p" }], sessions: [{ id: "s", projectId: "p", provider: "claude", title: "A" }] };
+  const saved = JSON.parse(JSON.stringify(parseState(JSON.stringify(raw)).state));
+  assert.equal("agentProfiles" in saved.projects[0], false);
+  assert.equal("agentProfileId" in saved.sessions[0], false);
+});
+
+const agentState = () => {
+  const sess = (id: string, projectId: string, provider: string, o = {}) => ({ id, projectId, provider, title: id, agentProfileId: P1, ...o });
+  const raw = {
+    projects: [{ id: "p", name: "P", path: "/p", agentProfiles: [profile()] }, { id: "q", name: "Q", path: "/q" }],
+    sessions: [sess("a", "p", "claude"), sess("b", "q", "codex"), sess("c", "p", "claude", { background: true }),
+      sess("d", "p", "shell"), sess("e", "p", "claude", { agentProfileId: P2 }), sess("f", "p", "codex")],
+  };
+  return parseState(JSON.stringify(raw)).state;
+};
+
+test("agentProfileId zostane len pri profile vlastného projektu a nie na pozadí", () => {
+  const state = agentState();
+  const by = (id: string) => state.sessions.find(s => s.id === id)!;
+  assert.equal(agentProfile(state, by("a"))?.id, P1);
+  assert.equal(by("a").agentProfileId, P1);
+  for (const id of ["b", "c", "d", "e"]) assert.equal(by(id).agentProfileId, undefined, id);
+  assert.equal(agentProfile(state, by("b")), undefined);
+  assert.equal(agentProfile(state, { ...by("a"), background: true }), undefined);
+});
+
+test("numberedName čísluje a zmestí sa do limitu", () => {
+  const taken = new Set(["reviewer", "reviewer 2"]);
+  assert.equal(numberedName(n => taken.has(n.toLowerCase()), "Reviewer"), "Reviewer 3");
+  assert.equal(numberedName(() => false, "Tester"), "Tester");
+  assert.equal(numberedName(n => n === "x".repeat(60), "x".repeat(60)).length, 60);
+});
+
+test("copyProfile dá nové id a číslo pri zhode mena; deleteProfile spraví agentov klasickými", () => {
+  const copy = copyProfile(profile() as never, [profile() as never], P2);
+  assert.deepEqual(copy, { ...profile(), id: P2, name: "Reviewer 2" });
+  const state = agentState();
+  state.sessions.find(s => s.id === "f")!.agentProfileId = P1;
+  assert.equal(deleteProfile(state, "p", P1), 2);
+  assert.equal(state.sessions.some(s => s.agentProfileId), false);
+  assert.equal(state.projects[0].agentProfiles, undefined);
+});
+
+test("profileUsage počíta len agentov s profilom vo vlastnom projekte", () => {
+  const state = agentState();
+  assert.equal(profileUsage(state, "p", P1), 2);
+  delete state.sessions.find(s => s.id === "f")!.agentProfileId;
+  assert.equal(profileUsage(state, "p", P1), 1);
+  state.sessions.find(s => s.id === "f")!.agentProfileId = P1;
+  // A background session or a session of another project is not an agent of this profile.
+  state.sessions.find(s => s.id === "c")!.agentProfileId = P1;
+  state.sessions.find(s => s.id === "b")!.agentProfileId = P1;
+  assert.equal(profileUsage(state, "p", P1), 2);
+  assert.equal(profileUsage(state, "q", P1), 0);
+  assert.equal(profileUsage(state, "p", P2), 0);
+});
+
+test("agentToolsState hovorí, kedy treba reštart a kedy nástroje nebudú", () => {
+  assert.equal(agentToolsState({ agent: true, running: true, tools: false, possible: true }), "restart");
+  assert.equal(agentToolsState({ agent: true, running: false, tools: false, possible: false }), "unavailable");
+  assert.equal(agentToolsState({ agent: true, running: true, tools: true, possible: true }), undefined);
+  assert.equal(agentToolsState({ agent: false, running: true, tools: false, possible: true }), undefined);
+});
+
+test("agentCommand pridá MCP len agentovi s nástrojmi", () => {
+  const tail = ` --allowedTools mcp__project-desk --mcp-config "$env:PROJECT_DESK_MCP_CONFIG"`;
+  const withTools = agentCommand(session(), DEFAULT_SETTINGS, "windows", true, true)!;
+  assert.ok(withTools.endsWith(tail), withTools);
+  assert.ok(withTools.indexOf("--settings") < withTools.indexOf("--allowedTools"));
+  assert.ok(!agentCommand(session(), DEFAULT_SETTINGS, "windows", true, false)!.includes("--mcp-config"));
+  assert.ok(!agentCommand(session({ background: true }), DEFAULT_SETTINGS, "windows", true, true)!.includes("--mcp-config"));
+  const codex = agentCommand(session({ provider: "codex" }), DEFAULT_SETTINGS, "windows", true, true)!;
+  assert.ok(codex.endsWith(' -c "$env:PROJECT_DESK_CODEX_MCP"'), codex);
+  const resumed = agentCommand(session({ provider: "codex", started: true }), DEFAULT_SETTINGS, "windows", true, true)!;
+  assert.ok(resumed.includes(`-c "$env:PROJECT_DESK_CODEX_MCP" ${ID}`), resumed);
+});
+
+test("codex agent without supported paths launches without the MCP flag", () => {
+  assert.equal(agentToolsPossible({ provider: "codex" }, { hooks: true, codexAgentTools: false }), false);
+  assert.equal(agentToolsPossible({ provider: "claude", background: true }, { hooks: true, codexAgentTools: true }), false);
+  assert.equal(agentToolsPossible({ provider: "claude" }, { hooks: true, codexAgentTools: false }), true);
+  assert.equal(agentToolsPossible({ provider: "claude" }, { hooks: false, codexAgentTools: true }), false);
+  assert.equal(agentToolsPossible({ provider: "codex" }, { hooks: true, codexAgentTools: true }), true);
+  assert.equal(agentToolsPossible({ provider: "shell" }, { hooks: true, codexAgentTools: true }), false);
 });
