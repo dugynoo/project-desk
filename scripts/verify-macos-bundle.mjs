@@ -1,6 +1,7 @@
 // Overí hotové macOS balíky pred zverejnením vydania: .app vybalený z DMG aj z updater
 // archívu musí prejsť `codesign --verify --strict` a podpis updatera musí patriť
-// presne tomuto archívu (verejný kľúč z tauri.conf.json).
+// presne tomuto archívu (verejný kľúč z tauri.conf.json). S MACOS_NOTARIZED=1 (Developer ID
+// build) musí appku prijať aj Gatekeeper a mať pripnutý notarizačný lístok.
 // Použitie: node scripts/verify-macos-bundle.mjs src-tauri/target/<triple>/release/bundle
 import { execFileSync } from "node:child_process";
 import { createHash, createPublicKey, verify } from "node:crypto";
@@ -42,16 +43,24 @@ function only(dir, suffix) {
 
 const run = (command, args) => execFileSync(command, args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
 
-function verifyApp(app, source) {
+function check(source, what, command, args) {
   try {
-    run("codesign", ["--verify", "--deep", "--strict", "--verbose=2", app]);
+    run(command, args);
   } catch (error) {
-    throw new Error(`${source}: codesign --verify --strict failed\n${error.stderr || error.message}`);
+    throw new Error(`${source}: ${what} failed\n${error.stderr || error.message}`);
   }
-  console.log(`${source}: ${APP} has a valid signature`);
 }
 
-export function verifyMacosBundle(bundleDir, pubkey) {
+function verifyApp(app, source, notarized) {
+  check(source, "codesign --verify --strict", "codesign", ["--verify", "--deep", "--strict", "--verbose=2", app]);
+  console.log(`${source}: ${APP} has a valid signature`);
+  if (!notarized) return;
+  check(source, "Gatekeeper assessment", "spctl", ["--assess", "--type", "execute", "--verbose=2", app]);
+  check(source, "notarization ticket", "xcrun", ["stapler", "validate", app]);
+  console.log(`${source}: ${APP} is notarized and accepted by Gatekeeper`);
+}
+
+export function verifyMacosBundle(bundleDir, pubkey, notarized = false) {
   const archive = only(join(bundleDir, "macos"), ".app.tar.gz");
   verifyUpdaterSignature(readFileSync(archive), readFileSync(`${archive}.sig`, "utf8"), pubkey);
   console.log(`${archive}: updater signature matches`);
@@ -61,13 +70,13 @@ export function verifyMacosBundle(bundleDir, pubkey) {
     const extracted = join(work, "archive");
     mkdirSync(extracted);
     run("tar", ["-xzf", archive, "-C", extracted]);
-    verifyApp(join(extracted, APP), archive);
+    verifyApp(join(extracted, APP), archive, notarized);
 
     const dmg = only(join(bundleDir, "dmg"), ".dmg");
     const mount = join(work, "dmg");
     run("hdiutil", ["attach", dmg, "-readonly", "-nobrowse", "-noautoopen", "-mountpoint", mount]);
     try {
-      verifyApp(join(mount, APP), dmg);
+      verifyApp(join(mount, APP), dmg, notarized);
     } finally {
       run("hdiutil", ["detach", mount, "-force"]);
     }
@@ -80,5 +89,5 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   const bundleDir = process.argv[2];
   if (!bundleDir) throw new Error("usage: node scripts/verify-macos-bundle.mjs <bundle directory>");
   const config = JSON.parse(readFileSync(new URL("../src-tauri/tauri.conf.json", import.meta.url), "utf8"));
-  verifyMacosBundle(bundleDir, config.plugins.updater.pubkey);
+  verifyMacosBundle(bundleDir, config.plugins.updater.pubkey, process.env.MACOS_NOTARIZED === "1");
 }

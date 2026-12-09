@@ -1,4 +1,4 @@
-# Týždenné aktualizácie závislostí. Menšie verzie zoskupené do jedného PR na ekosystém.
+# Mesačné aktualizácie závislostí (každý PR spúšťa CI na troch systémoch). Menšie verzie zoskupené do jedného PR na ekosystém.
 # Tauri vyžaduje rovnakú major.minor verziu npm balíkov a Rust crates, Dependabot ich však
 # aktualizuje v samostatných PR, ktoré by každý sám neprešli CI. Minor verzie Tauri preto
 # posúvame ručne naraz v oboch ekosystémoch; patch verzie chodia ďalej automaticky.
@@ -7,11 +7,11 @@ updates:
   - package-ecosystem: github-actions
     directory: /
     schedule:
-      interval: weekly
+      interval: monthly
   - package-ecosystem: npm
     directory: /
     schedule:
-      interval: weekly
+      interval: monthly
     groups:
       minor-and-patch:
         update-types: [minor, patch]
@@ -21,7 +21,7 @@ updates:
   - package-ecosystem: cargo
     directory: /src-tauri
     schedule:
-      interval: weekly
+      interval: monthly
     groups:
       minor-and-patch:
         update-types: [minor, patch]

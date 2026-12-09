@@ -415,14 +415,24 @@ The tag starts the Release workflow. It pins the source commit once, then runs t
 
 The workflow signs updates with the `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` secrets. The public key is in `tauri.conf.json`. If the private key is lost, installed apps cannot be updated anymore and have to be reinstalled by hand. Local builds do not create update files; `--config src-tauri/tauri.release.json` turns them on.
 
-The same release config signs the whole macOS `.app` ad hoc (`signingIdentity: "-"`) while bundling, before Tauri creates the DMG and the updater archive; the updater signature is then made from that final archive. Without it the Apple Silicon app carried only the linker's signature of the executable and the Intel app none, so `codesign --verify --strict` failed and macOS refused Accessibility and Screen Recording permissions. Each macOS build then runs `scripts/verify-macos-bundle.mjs`, which checks the updater signature against the archive and runs `codesign --verify --strict` on the app unpacked from both the archive and the DMG; a failure stops the release from being published. An ad-hoc signature is tied to the exact build, so macOS treats each update as a new app: permissions granted to the previous version (Accessibility, Screen Recording and similar) have to be granted again after updating, by removing Project Desk from the list in System Settings and adding it again. Keeping them across updates needs a Developer ID certificate (`APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD` and `APPLE_SIGNING_IDENTITY` secrets passed to the build) and then notarization, which also requires hardened runtime with entitlements for what tools running in the terminals use.
+The same release config signs the whole macOS `.app` ad hoc (`signingIdentity: "-"`) while bundling, before Tauri creates the DMG and the updater archive; the updater signature is then made from that final archive. When the Apple secrets below are set, the macOS builds add `src-tauri/tauri.macos-signing.json` instead: the app is signed with the Developer ID certificate, uses hardened runtime with `src-tauri/Entitlements.plist` (AppleScript, microphone and camera for programs running in the terminals, whose privacy requests macOS attributes to Desk; the texts macOS shows are in `src-tauri/Info.plist`), and is notarized and stapled before the DMG and updater archive are made. Each macOS build then runs `scripts/verify-macos-bundle.mjs`, which checks the updater signature against the archive and runs `codesign --verify --strict` on the app unpacked from both the archive and the DMG; for a Developer ID build it also requires Gatekeeper (`spctl`) to accept the app and a stapled notarization ticket. A failure stops the release from being published. An ad-hoc signature is tied to the exact build, so macOS treats each update as a new app and permissions such as Accessibility and Screen Recording have to be granted again; with the Developer ID signature they survive updates (once more after the first signed update, because the signature changes).
+
+Developer ID signing needs these repository secrets. Set all of them or none; a partial set stops the macOS builds.
+
+| Secret | Value |
+| --- | --- |
+| `APPLE_CERTIFICATE` | Base64 of the exported *Developer ID Application* certificate with its private key (`.p12`) |
+| `APPLE_CERTIFICATE_PASSWORD` | Password of that `.p12` |
+| `APPLE_SIGNING_IDENTITY` | Certificate name, for example `Developer ID Application: Name (TEAMID)` |
+| `APPLE_API_ISSUER` | Issuer ID from App Store Connect → Users and Access → Integrations → App Store Connect API |
+| `APPLE_API_KEY` | Key ID of the API key used for notarization (Developer access is enough) |
+| `APPLE_API_KEY_P8` | Contents of the downloaded `AuthKey_<Key ID>.p8` file |
+
+Without them the release still builds, with the ad-hoc signature and a warning in the workflow.
 
 Keep `createUpdaterArtifacts: true` (Tauri v2 format). The updater's legacy v1 ZIP feature is disabled to avoid the vulnerable `zip` 4.x dependency. Windows uses the signed installer directly, Linux uses the AppImage, and macOS retains its required tar.gz support. TLS, system proxy support, and signature verification remain enabled.
 
-The installers are not signed with a Windows certificate or an Apple Developer ID, so Windows SmartScreen and macOS Gatekeeper warn on first install.
-
-- **Windows:** click *More info → Run anyway*.
-- **macOS:** if macOS says the app "is damaged and can't be opened", move it to Applications and run `xattr -cr "/Applications/Project Desk.app"` in Terminal once.
+The Windows installer is not signed with a code-signing certificate, so SmartScreen warns on first install: click *More info → Run anyway*. macOS releases built with the Developer ID secrets open without a warning. Releases built without them are not notarized: if macOS says the app "is damaged and can't be opened", move it to Applications and run `xattr -cr "/Applications/Project Desk.app"` in Terminal once.
 
 ### Desktop smoke tests
 

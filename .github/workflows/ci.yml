@@ -1,10 +1,15 @@
-# Testy a kompilácia na všetkých troch systémoch pri každom pushi a PR.
+# Testy a kompilácia na všetkých troch systémoch. Nespúšťa sa pri každom pushi na master:
+# celé CI beží pri vydaní (Release ho volá na presne vydávaný commit a bez neho nezverejní),
+# pri PR (Dependabot) a ručne cez "Run workflow". Zmeny iba v dokumentácii PR nespúšťajú.
 name: CI
 
 on:
-  push:
-    branches: [master]
   pull_request:
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
+      - LICENSE
+  workflow_dispatch:
   workflow_call:
     inputs:
       revision:
@@ -14,6 +19,11 @@ on:
 
 permissions:
   contents: read
+
+# Nový push do toho istého PR zruší rozbehnutý starší beh.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || inputs.revision || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   test:

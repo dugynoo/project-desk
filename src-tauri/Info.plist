@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Merged into the app's Info.plist by Tauri. macOS shows these texts when a program
+     running in a Project Desk terminal asks for access. -->
+<plist version="1.0">
+<dict>
+  <key>NSAppleEventsUsageDescription</key>
+  <string>A program running in a Project Desk terminal wants to control another app.</string>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>A program running in a Project Desk terminal wants to use the microphone.</string>
+  <key>NSCameraUsageDescription</key>
+  <string>A program running in a Project Desk terminal wants to use the camera.</string>
+  <key>NSDesktopFolderUsageDescription</key>
+  <string>A program running in a Project Desk terminal wants to access the Desktop folder.</string>
+  <key>NSDocumentsFolderUsageDescription</key>
+  <string>A program running in a Project Desk terminal wants to access the Documents folder.</string>
+  <key>NSDownloadsFolderUsageDescription</key>
+  <string>A program running in a Project Desk terminal wants to access the Downloads folder.</string>
+</dict>
+</plist>
