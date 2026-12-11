@@ -114,6 +114,15 @@ process.stdout.write('\\x1b[?1000h\\x1b[?1006h\\x1b[2J\\x1b[H./editor-smoke.md\\
   assert.doesNotMatch(await readFile(probeLog, 'latin1'), /\x1b\[<16;/, 'Ctrl+click on a link reached the app');
   await editor.getByRole('button', { name: 'Close', exact: true }).click();
   await wait(() => document.querySelectorAll('.pane.visible').length === 2);
+  // A right-click on a link shows Desk's menu; the app must not get it (Claude Code pastes on it).
+  await panes().first().locator('.term').evaluate(term => { term.title = ''; });
+  await hoverLink();
+  await page.mouse.click(bounds.x + 45, bounds.y + 8, { button: 'right' });
+  await page.locator('.ctxmenu').waitFor();
+  await page.keyboard.press('Escape');
+  await page.locator('.ctxmenu').waitFor({ state: 'detached' });
+  await page.waitForTimeout(300);
+  assert.doesNotMatch(await readFile(probeLog, 'latin1'), /\x1b\[<2;/, 'Right-click on a link reached the app');
   await panes().first().locator('textarea').focus(); await page.keyboard.press('q');
   await wait(() => !document.querySelector('.pane.visible .xterm')?.classList.contains('enable-mouse-events'));
   // Opening a real xterm link exercises link resolution, lazy editor loading and grid ownership.

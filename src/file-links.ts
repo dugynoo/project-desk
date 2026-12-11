@@ -238,25 +238,29 @@ export function createFileLinks({ getState, platform, toast, confirmBox, editorV
       else if ("dir" in link) openFolder(link.dir);
       else openFile(link.file, link.line);
     };
-    // An app that captures the mouse (Claude Code's fullscreen TUI) receives Ctrl+click too and opens
-    // the link itself, so it opened twice. Over a link, the click goes to Desk only and Desk opens it.
-    let pressedLink: Runtime["hoverLink"];
-    const captured = (e: MouseEvent) =>
-      e.button === 0 && wantsOpen(e) && rt.term.modes.mouseTrackingMode !== "none";
+    // An app that captures the mouse (Claude Code's fullscreen TUI) also received these clicks: it
+    // opened a Ctrl+clicked link a second time and pasted the clipboard on a right-click. Over a
+    // link, the clicks Desk handles (Ctrl+click opens, right-click shows the menu) stay in Desk.
+    const deskClick = (e: MouseEvent) => e.button === 2
+      || e.button === 0 && (wantsOpen(e) || e.ctrlKey && platform() === "macos");
+    let pressed: { link: NonNullable<Runtime["hoverLink"]>; button: number } | undefined;
     rt.host.addEventListener("mousedown", (e) => {
-      pressedLink = captured(e) ? rt.hoverLink : undefined;
-      if (!pressedLink) return;
+      const link = rt.hoverLink;
+      pressed = link && deskClick(e) && rt.term.modes.mouseTrackingMode !== "none" ? { link, button: e.button } : undefined;
+      if (!pressed) return;
       e.preventDefault();
       e.stopPropagation();
       rt.term.focus();
     }, true);
     rt.host.addEventListener("mouseup", (e) => {
-      const link = pressedLink;
-      pressedLink = undefined;
-      if (!link) return;
+      const press = pressed;
+      if (!press || e.button !== press.button) return;
+      pressed = undefined;
       e.preventDefault();
       e.stopPropagation();
-      if (captured(e) && rt.hoverLink && JSON.stringify(rt.hoverLink) === JSON.stringify(link)) openHovered(link);
+      // The right button and macOS Ctrl+click go on to the contextmenu handler below.
+      const same = rt.hoverLink && JSON.stringify(rt.hoverLink) === JSON.stringify(press.link);
+      if (e.button === 0 && wantsOpen(e) && same) openHovered(press.link);
     }, true);
     rt.host.addEventListener("contextmenu", (e) => {
       const link = rt.hoverLink;
