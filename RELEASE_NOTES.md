@@ -1,2 +1,2 @@
 - Terminal links: in apps that capture the mouse, such as Claude Code's fullscreen mode, Ctrl+click opens a link once instead of twice, and a right-click on a link shows its menu without pasting the clipboard into the app.
-- macOS: the app is now signed with an Apple Developer ID and notarized, so it opens without the "damaged" warning or the `xattr` workaround. Permissions such as Accessibility are kept across future updates; after this update they may need to be granted once more.
+- macOS: Project Desk is now signed with an Apple Developer ID and notarized, so it opens without the "damaged" warning and no longer needs the `xattr` workaround. Permissions such as Accessibility are kept across future updates; after this update they may need to be granted once more.
