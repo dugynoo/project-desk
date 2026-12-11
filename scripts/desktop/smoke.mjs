@@ -106,7 +106,8 @@ process.stdout.write('\\x1b[?1000h\\x1b[?1006h\\x1b[2J\\x1b[H./editor-smoke.md\\
     if (Date.now() > probeDeadline) throw Error('The mouse probe did not start');
     await new Promise(r => setTimeout(r, 100));
   }
-  // Older console hosts (Windows Server runners) keep the app's mouse mode to themselves.
+  // The probe has started (a cold node start on CI took over 15 s). A console host that keeps
+  // the app's mouse mode to itself would leave nothing to check here.
   const tracking = await page.waitForFunction(() => document.querySelector('.pane.visible .xterm')?.classList.contains('enable-mouse-events'),
     null, { timeout: 5000 }).then(() => true, error => { if (error.name !== 'TimeoutError') throw error; return false; });
   if (!tracking) {
