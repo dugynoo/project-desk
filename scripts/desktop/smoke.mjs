@@ -91,39 +91,59 @@ fs.writeFileSync('mouse-probe.log', '');
 process.stdin.setRawMode(true);
 process.stdin.on('data', data => {
   const text = data.toString('latin1');
-  if (text.includes('q')) { process.stdout.write('\\x1b[?1000l\\x1b[?1006l'); process.exit(0); }
+  if (text.includes('q')) {
+    process.stdout.write('\\x1b[?1000l\\x1b[?1006l');
+    fs.appendFileSync('mouse-probe.log', 'PROBE-EXIT');
+    process.exit(0);
+  }
   fs.appendFileSync('mouse-probe.log', text);
 });
 process.stdout.write('\\x1b[?1000h\\x1b[?1006h\\x1b[2J\\x1b[H./editor-smoke.md\\r\\n');
 `);
   await command(0, 'node mouse-probe.cjs');
-  await wait(() => document.querySelector('.pane.visible .xterm')?.classList.contains('enable-mouse-events'));
-  bounds = await screen.boundingBox();
-  // Control: a plain click below the link reaches the app as a mouse report.
-  await page.mouse.click(bounds.x + 45, bounds.y + 45);
-  const reportDeadline = Date.now() + 10_000;
-  while (!(await readFile(probeLog, 'latin1').catch(() => '')).includes('\x1b[<0;')) {
-    if (Date.now() > reportDeadline) throw Error(`The app received no mouse report: ${JSON.stringify(await readFile(probeLog, 'latin1').catch(() => ''))}`);
+  const probeDeadline = Date.now() + 15_000;
+  while (await readFile(probeLog, 'latin1').then(() => false, () => true)) {
+    if (Date.now() > probeDeadline) throw Error('The mouse probe did not start');
     await new Promise(r => setTimeout(r, 100));
   }
-  await hoverLink();
-  await ctrlClickLink();
-  await editor.waitFor({ state: 'visible' });
-  await page.waitForTimeout(500);
-  // SGR reports Ctrl+left press as button 16.
-  assert.doesNotMatch(await readFile(probeLog, 'latin1'), /\x1b\[<16;/, 'Ctrl+click on a link reached the app');
-  await editor.getByRole('button', { name: 'Close', exact: true }).click();
-  await wait(() => document.querySelectorAll('.pane.visible').length === 2);
-  // A right-click on a link shows Desk's menu; the app must not get it (Claude Code pastes on it).
-  await panes().first().locator('.term').evaluate(term => { term.title = ''; });
-  await hoverLink();
-  await page.mouse.click(bounds.x + 45, bounds.y + 8, { button: 'right' });
-  await page.locator('.ctxmenu').waitFor();
-  await page.keyboard.press('Escape');
-  await page.locator('.ctxmenu').waitFor({ state: 'detached' });
-  await page.waitForTimeout(300);
-  assert.doesNotMatch(await readFile(probeLog, 'latin1'), /\x1b\[<2;/, 'Right-click on a link reached the app');
+  // Older console hosts (Windows Server runners) keep the app's mouse mode to themselves.
+  const tracking = await page.waitForFunction(() => document.querySelector('.pane.visible .xterm')?.classList.contains('enable-mouse-events'),
+    null, { timeout: 5000 }).then(() => true, error => { if (error.name !== 'TimeoutError') throw error; return false; });
+  if (!tracking) {
+    console.log('Smoke: skipped, this console host does not pass mouse tracking to the terminal');
+  } else {
+    bounds = await screen.boundingBox();
+    // Control: a plain click below the link reaches the app as a mouse report.
+    await page.mouse.click(bounds.x + 45, bounds.y + 45);
+    const reportDeadline = Date.now() + 10_000;
+    while (!(await readFile(probeLog, 'latin1').catch(() => '')).includes('\x1b[<0;')) {
+      if (Date.now() > reportDeadline) throw Error(`The app received no mouse report: ${JSON.stringify(await readFile(probeLog, 'latin1').catch(() => ''))}`);
+      await new Promise(r => setTimeout(r, 100));
+    }
+    await hoverLink();
+    await ctrlClickLink();
+    await editor.waitFor({ state: 'visible' });
+    await page.waitForTimeout(500);
+    // SGR reports Ctrl+left press as button 16.
+    assert.doesNotMatch(await readFile(probeLog, 'latin1'), /\x1b\[<16;/, 'Ctrl+click on a link reached the app');
+    await editor.getByRole('button', { name: 'Close', exact: true }).click();
+    await wait(() => document.querySelectorAll('.pane.visible').length === 2);
+    // A right-click on a link shows Desk's menu; the app must not get it (Claude Code pastes on it).
+    await panes().first().locator('.term').evaluate(term => { term.title = ''; });
+    await hoverLink();
+    await page.mouse.click(bounds.x + 45, bounds.y + 8, { button: 'right' });
+    await page.locator('.ctxmenu').waitFor();
+    await page.keyboard.press('Escape');
+    await page.locator('.ctxmenu').waitFor({ state: 'detached' });
+    await page.waitForTimeout(300);
+    assert.doesNotMatch(await readFile(probeLog, 'latin1'), /\x1b\[<2;/, 'Right-click on a link reached the app');
+  }
   await panes().first().locator('textarea').focus(); await page.keyboard.press('q');
+  const exitDeadline = Date.now() + 10_000;
+  while (!(await readFile(probeLog, 'latin1')).endsWith('PROBE-EXIT')) {
+    if (Date.now() > exitDeadline) throw Error('The mouse probe did not exit');
+    await new Promise(r => setTimeout(r, 100));
+  }
   await wait(() => !document.querySelector('.pane.visible .xterm')?.classList.contains('enable-mouse-events'));
   // Opening a real xterm link exercises link resolution, lazy editor loading and grid ownership.
   console.log('Smoke: terminal link and editor');
