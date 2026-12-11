@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 export async function exerciseDesktop({ launch, close, fixture, statePath }) {
@@ -58,29 +58,70 @@ export async function exerciseDesktop({ launch, close, fixture, statePath }) {
   await page.locator('.sidebar-empty').waitFor();
   await page.locator('#btn-attention').click();
   assert.equal(await page.locator('#projects .session').count(), 2);
-  // Opening a real xterm link exercises link resolution, lazy editor loading and grid ownership.
-  console.log('Smoke: terminal link and editor');
-  await command(0, "Write-Host (([char]27)+'[2J'+([char]27)+'[H') -NoNewline; Write-Host './editor-smoke.md'");
   const screen = panes().first().locator('.xterm-screen');
   let bounds;
   // PTY output can repaint under the pointer. Re-enter the line until xterm has
   // resolved its file link; one early hover can otherwise cache the old contents.
-  const hoverDeadline = Date.now() + 15_000;
-  while (!await panes().first().locator('.term').getAttribute('title')) {
-    if (Date.now() > hoverDeadline) {
-      console.log(await page.evaluate(({ x, y }) => ({ hit: document.elementFromPoint(x + 45, y + 8)?.outerHTML.slice(0, 300),
-        terms: [...document.querySelectorAll('.term')].map(t => ({ title: t.title, rect: t.getBoundingClientRect().toJSON() })) }), bounds));
-      throw Error(`Terminal file link did not become interactive: ${JSON.stringify(bounds)}`);
+  const hoverLink = async () => {
+    const hoverDeadline = Date.now() + 15_000;
+    while (!await panes().first().locator('.term').getAttribute('title')) {
+      if (Date.now() > hoverDeadline) {
+        console.log(await page.evaluate(({ x, y }) => ({ hit: document.elementFromPoint(x + 45, y + 8)?.outerHTML.slice(0, 300),
+          terms: [...document.querySelectorAll('.term')].map(t => ({ title: t.title, rect: t.getBoundingClientRect().toJSON() })) }), bounds));
+        throw Error(`Terminal file link did not become interactive: ${JSON.stringify(bounds)}`);
+      }
+      bounds = await screen.boundingBox();
+      await page.mouse.move(bounds.x + 45, bounds.y + 45);
+      await page.mouse.move(bounds.x + 45, bounds.y + 8);
+      await page.waitForFunction(() => !!document.querySelector('.pane.visible .term')?.title,
+        null, { timeout: 1000 }).catch(error => { if (error.name !== 'TimeoutError') throw error; });
     }
-    bounds = await screen.boundingBox();
-    await page.mouse.move(bounds.x + 45, bounds.y + 45);
-    await page.mouse.move(bounds.x + 45, bounds.y + 8);
-    await page.waitForFunction(() => !!document.querySelector('.pane.visible .term')?.title,
-      null, { timeout: 1000 }).catch(error => { if (error.name !== 'TimeoutError') throw error; });
-  }
-  await page.keyboard.down('Control');
-  await page.mouse.click(bounds.x + 45, bounds.y + 8); await page.keyboard.up('Control');
+  };
+  const ctrlClickLink = async () => {
+    await page.keyboard.down('Control');
+    await page.mouse.click(bounds.x + 45, bounds.y + 8); await page.keyboard.up('Control');
+  };
   const editor = page.locator('.text-editor');
+  // An app that captures the mouse (Claude Code's fullscreen TUI) opens Ctrl+clicked links itself.
+  // Desk must open the link and keep that click from the app, or the link opens twice.
+  console.log('Smoke: Ctrl+click on a link is not sent to an app that captures the mouse');
+  const probeLog = join(fixture, 'mouse-probe.log');
+  await writeFile(join(fixture, 'mouse-probe.cjs'), `const fs = require('node:fs');
+fs.writeFileSync('mouse-probe.log', '');
+process.stdin.setRawMode(true);
+process.stdin.on('data', data => {
+  const text = data.toString('latin1');
+  if (text.includes('q')) { process.stdout.write('\\x1b[?1000l\\x1b[?1006l'); process.exit(0); }
+  fs.appendFileSync('mouse-probe.log', text);
+});
+process.stdout.write('\\x1b[?1000h\\x1b[?1006h\\x1b[2J\\x1b[H./editor-smoke.md\\r\\n');
+`);
+  await command(0, 'node mouse-probe.cjs');
+  await wait(() => document.querySelector('.pane.visible .xterm')?.classList.contains('enable-mouse-events'));
+  bounds = await screen.boundingBox();
+  // Control: a plain click below the link reaches the app as a mouse report.
+  await page.mouse.click(bounds.x + 45, bounds.y + 45);
+  const reportDeadline = Date.now() + 10_000;
+  while (!(await readFile(probeLog, 'latin1').catch(() => '')).includes('\x1b[<0;')) {
+    if (Date.now() > reportDeadline) throw Error(`The app received no mouse report: ${JSON.stringify(await readFile(probeLog, 'latin1').catch(() => ''))}`);
+    await new Promise(r => setTimeout(r, 100));
+  }
+  await hoverLink();
+  await ctrlClickLink();
+  await editor.waitFor({ state: 'visible' });
+  await page.waitForTimeout(500);
+  // SGR reports Ctrl+left press as button 16.
+  assert.doesNotMatch(await readFile(probeLog, 'latin1'), /\x1b\[<16;/, 'Ctrl+click on a link reached the app');
+  await editor.getByRole('button', { name: 'Close', exact: true }).click();
+  await wait(() => document.querySelectorAll('.pane.visible').length === 2);
+  await panes().first().locator('textarea').focus(); await page.keyboard.press('q');
+  await wait(() => !document.querySelector('.pane.visible .xterm')?.classList.contains('enable-mouse-events'));
+  // Opening a real xterm link exercises link resolution, lazy editor loading and grid ownership.
+  console.log('Smoke: terminal link and editor');
+  await command(0, "Write-Host (([char]27)+'[2J'+([char]27)+'[H') -NoNewline; Write-Host './editor-smoke.md'");
+  await panes().first().locator('.term').evaluate(term => { term.title = ''; });
+  await hoverLink();
+  await ctrlClickLink();
   await editor.waitFor({ state: 'visible' });
   assert.equal(await panes().count(), 1);
   if (process.env.PROJECT_DESK_SCREENSHOT) {

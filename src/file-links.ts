@@ -233,6 +233,31 @@ export function createFileLinks({ getState, platform, toast, confirmBox, editorV
         });
       },
     });
+    const openHovered = (link: NonNullable<Runtime["hoverLink"]>) => {
+      if ("url" in link) openLink(link.url);
+      else if ("dir" in link) openFolder(link.dir);
+      else openFile(link.file, link.line);
+    };
+    // An app that captures the mouse (Claude Code's fullscreen TUI) receives Ctrl+click too and opens
+    // the link itself, so it opened twice. Over a link, the click goes to Desk only and Desk opens it.
+    let pressedLink: Runtime["hoverLink"];
+    const captured = (e: MouseEvent) =>
+      e.button === 0 && wantsOpen(e) && rt.term.modes.mouseTrackingMode !== "none";
+    rt.host.addEventListener("mousedown", (e) => {
+      pressedLink = captured(e) ? rt.hoverLink : undefined;
+      if (!pressedLink) return;
+      e.preventDefault();
+      e.stopPropagation();
+      rt.term.focus();
+    }, true);
+    rt.host.addEventListener("mouseup", (e) => {
+      const link = pressedLink;
+      pressedLink = undefined;
+      if (!link) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (captured(e) && rt.hoverLink && JSON.stringify(rt.hoverLink) === JSON.stringify(link)) openHovered(link);
+    }, true);
     rt.host.addEventListener("contextmenu", (e) => {
       const link = rt.hoverLink;
       if (!link) return;
@@ -240,9 +265,7 @@ export function createFileLinks({ getState, platform, toast, confirmBox, editorV
       e.stopPropagation();
       // macOS posiela Ctrl+klik ako pravý klik (bez click), takže ho tu otvoríme rovnako ako na iných systémoch.
       if (e.ctrlKey && platform() === "macos") {
-        if ("url" in link) openLink(link.url);
-        else if ("dir" in link) openFolder(link.dir);
-        else openFile(link.file, link.line);
+        openHovered(link);
         return;
       }
       if ("url" in link) {
