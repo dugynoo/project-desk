@@ -132,6 +132,14 @@ export const CLOSE_REVOKED = 4001;
 export const FAILS_BEFORE_PROBE = 3;
 
 /**
+ * Odpoveď `GET /auth` po opakovane odmietnutom sockete (`null` = bez odpovede). Nové párovanie
+ * len pri 401: socket odmieta aj platný token, kým server nepozná Tailscale adresu (napr. po štarte PC).
+ */
+export function tokenRejected(status: number | null): boolean {
+  return status === 401;
+}
+
+/**
  * Čo robiť po zatvorení socketu: `repair` = token neplatí, `probe` = server nás opakovane odmieta
  * (zlý token, ak stránka sama odpovedá), inak ďalší pokus. `failures` = neúspechy za sebou vrátane tohto.
  */

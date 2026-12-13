@@ -6,7 +6,7 @@ import { FitAddon } from "@xterm/addon-fit";
 import { UnicodeGraphemesAddon } from "@xterm/addon-unicode-graphemes";
 import { errorText, setLang, t, type Key } from "../i18n.ts";
 import type { RemoteSnapshot } from "../model.ts";
-import { PROTOCOL, REMOTE_KEYS, closeAction, optionKeys, parseServerMsg, reconnectDelay, tokenFromPairing, type ChatItem, type ClientMsg, type ServerMsg } from "./protocol.ts";
+import { PROTOCOL, REMOTE_KEYS, closeAction, optionKeys, parseServerMsg, reconnectDelay, tokenFromPairing, tokenRejected, type ChatItem, type ClientMsg, type ServerMsg } from "./protocol.ts";
 import { parseMarkdown, type Block, type Inline } from "./markdown.ts";
 import { b64url, fromB64url } from "../web-push.ts";
 
@@ -150,8 +150,8 @@ function connect(token: string) {
     if (action === "repair") return showRepair();
     renderBanner();
     if (action === "retry") return scheduleReconnect(token);
-    // Stránka odpovedá, ale socket nás odmieta: token už neplatí.
-    void serverAnswers().then((up) => (up ? showRepair() : scheduleReconnect(token)));
+    // Socket nás opakovane odmieta: nové párovanie, len ak server povie, že token neplatí.
+    void authStatus(token).then((status) => (tokenRejected(status) ? showRepair() : scheduleReconnect(token)));
   };
   sock.onerror = () => sock.close();
 }
@@ -162,11 +162,11 @@ function scheduleReconnect(token: string) {
   reconnectTimer = setTimeout(() => connect(token), reconnectDelay(attempt++));
 }
 
-async function serverAnswers(): Promise<boolean> {
+async function authStatus(token: string): Promise<number | null> {
   try {
-    return (await fetch(location.pathname, { cache: "no-store" })).ok;
+    return (await fetch("/auth", { cache: "no-store", headers: { Authorization: `Bearer ${token}` } })).status;
   } catch {
-    return false;
+    return null;
   }
 }
 

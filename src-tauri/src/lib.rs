@@ -265,6 +265,33 @@ async fn detect_tailnet(port: u16) -> Option<remote::tailscale::Tailnet> {
     tauri::async_runtime::spawn_blocking(move || remote::tailscale::detect(port)).await.ok().flatten()
 }
 
+/// Po štarte PC sa Tailscale často pripojí až po appke. Kým adresa chýba, zisťujeme ju znova,
+/// inak by server mobil odmietal až do otvorenia Nastavení. CLI sa spúšťa len v tomto stave.
+async fn retry_tailnet(app: tauri::AppHandle) {
+    const EVERY: std::time::Duration = std::time::Duration::from_secs(20);
+    loop {
+        tokio::time::sleep(EVERY).await;
+        let state = app.state::<AppState>();
+        let port = {
+            let control = state.remote_server.lock().await;
+            if control.server.is_none() || !control.needs_tailnet() {
+                continue;
+            }
+            control.port
+        };
+        // Bez zámku: CLI môže trvať sekundy a nastavenia medzitým smú server zmeniť.
+        let Some(tailnet) = detect_tailnet(port).await else { continue };
+        let mut control = state.remote_server.lock().await;
+        if control.port != port || !control.needs_tailnet() {
+            continue;
+        }
+        control.tailnet = Some(tailnet);
+        if let Some(server) = &control.server {
+            server.set_allowed_origins(control.allowed_origins());
+        }
+    }
+}
+
 /// Spustí server s aktuálnym nastavením; pri chybe ostane hub vypnutý a zvyšok appky beží ďalej.
 async fn start_remote(app: &tauri::AppHandle, state: &AppState, control: &mut remote::Control) -> Result<(), String> {
     let result = async {
@@ -618,6 +645,7 @@ pub fn run() {
                 state_write: Mutex::default(),
                 editors: Mutex::default(),
             });
+            tauri::async_runtime::spawn(retry_tailnet(app.handle().clone()));
             shutdown::install(app.handle());
             Ok(())
         })

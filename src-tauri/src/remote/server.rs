@@ -240,7 +240,7 @@ pub async fn start(opts: ServerOpts) -> Result<Running, String> {
         next_client: AtomicU64::new(0),
         closing,
     });
-    let app = Router::new().route("/ws", get(ws)).fallback(asset).with_state(shared);
+    let app = Router::new().route("/ws", get(ws)).route("/auth", get(auth)).fallback(asset).with_state(shared);
     let listener = Tracked { inner: listener, _released: released_tx };
     // Zahodený `Running` (bez `stop`) server tiež zastaví.
     let serve = axum::serve(listener, app).with_graceful_shutdown(async move {
@@ -283,6 +283,20 @@ async fn asset(State(s): State<Arc<Shared>>, method: Method, uri: Uri) -> Respon
         )
             .into_response(),
         _ => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+/// 204 = token platí, 401 = nie. Odmietnutý socket mobil nevie rozlíšiť (401 od 403), takže sa
+/// pýta tu, aby kvôli ešte nezistenej Tailscale adrese nežiadal nové párovanie. Nevracia žiadne dáta.
+async fn auth(State(s): State<Arc<Shared>>, headers: HeaderMap) -> StatusCode {
+    let token = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "));
+    if token.is_some_and(|t| protocol::tokens_equal(t, &s.token)) {
+        StatusCode::NO_CONTENT
+    } else {
+        StatusCode::UNAUTHORIZED
     }
 }
 
@@ -826,11 +840,28 @@ mod tests {
     }
 
     async fn http_get(port: u16, path: &str) -> String {
+        http_get_with(port, path, "").await
+    }
+
+    /// `headers` = celé riadky vrátane `\r\n`.
+    async fn http_get_with(port: u16, path: &str, headers: &str) -> String {
         let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
-        stream.write_all(format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n").as_bytes()).await.unwrap();
+        stream.write_all(format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\n{headers}Connection: close\r\n\r\n").as_bytes()).await.unwrap();
         let mut out = String::new();
         stream.read_to_string(&mut out).await.unwrap();
         out
+    }
+
+    #[tokio::test]
+    async fn auth_tells_a_valid_token_from_an_invalid_one() {
+        let h = harness().await;
+        let port = h.running.port();
+        let ok = http_get_with(port, "/auth", &format!("Authorization: Bearer {TOKEN}\r\n")).await;
+        assert!(ok.starts_with("HTTP/1.1 204"), "{ok}");
+        for headers in [String::new(), "Authorization: Bearer wrong\r\n".into(), format!("Authorization: {TOKEN}\r\n")] {
+            let resp = http_get_with(port, "/auth", &headers).await;
+            assert!(resp.starts_with("HTTP/1.1 401"), "{headers:?}: {resp}");
+        }
     }
 
     #[tokio::test]

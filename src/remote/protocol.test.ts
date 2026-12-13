@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { CLOSE_REVOKED, closeAction, optionKeys, parseServerMsg, reconnectDelay, tokenFromPairing } from "./protocol.ts";
+import { CLOSE_REVOKED, closeAction, optionKeys, parseServerMsg, reconnectDelay, tokenFromPairing, tokenRejected } from "./protocol.ts";
 
 test("parseServerMsg rejects unknown type", () => {
   assert.equal(parseServerMsg('{"type":"nope"}'), null);
@@ -39,6 +39,12 @@ test("closeAction asks to re-pair on revoke and probes after repeated failed con
   assert.equal(closeAction(1006, true, 5), "retry");
   assert.equal(closeAction(1006, false, 2), "retry");
   assert.equal(closeAction(1006, false, 3), "probe");
+});
+
+test("tokenRejected asks to re-pair only when the server refuses the token", () => {
+  assert.equal(tokenRejected(401), true);
+  // 204 = token platí (socket odmietol napr. nezistený Origin), 404/502/null = server nevie odpovedať
+  for (const status of [204, 403, 404, 502, null]) assert.equal(tokenRejected(status), false);
 });
 
 test("parseServerMsg keeps question options and drops malformed ones", () => {

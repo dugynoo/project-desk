@@ -72,6 +72,11 @@ impl Control {
         }
     }
 
+    /// Zapnuté, ale bez akejkoľvek adresy: server by mobil odmietal (403), kým sa Tailscale nezistí.
+    pub fn needs_tailnet(&self) -> bool {
+        self.enabled && self.tailnet.is_none() && normalize_host(&self.address).is_none()
+    }
+
     /// `https://{host}` pre ručnú aj zistenú adresu a lokálny test cez loopback.
     pub fn allowed_origins(&self) -> Vec<String> {
         let mut origins = Vec::new();
@@ -289,6 +294,20 @@ mod tests {
             ..Control::default()
         };
         assert_eq!(c.status().pairing_url.as_deref(), Some("https://pc.tail1.ts.net/remote.html#t=t0k"));
+    }
+
+    #[test]
+    fn tailnet_is_retried_only_while_enabled_without_any_address() {
+        let mut c = Control { enabled: true, ..Control::default() };
+        assert!(c.needs_tailnet());
+        c.tailnet = Some(Tailnet { host: "pc.tail1.ts.net".into(), serving: true });
+        assert!(!c.needs_tailnet());
+        c.tailnet = None;
+        c.address = "manual.example".into();
+        assert!(!c.needs_tailnet());
+        c.address.clear();
+        c.enabled = false;
+        assert!(!c.needs_tailnet());
     }
 
     #[test]
