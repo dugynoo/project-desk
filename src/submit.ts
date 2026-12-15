@@ -37,7 +37,9 @@ export function createSubmitter(deps: Dependencies) {
     }
     await deps.write(id, "\r");
     onEntered?.();
-    if (!text) return;
+    // A slash command starts no turn, so the retries would always fire, and it may open a picker
+    // (Codex /model), where another Enter would choose for the user.
+    if (!text || text.trimStart().startsWith("/")) return;
     for (const wait of SUBMIT_RETRY_DELAYS_MS) {
       await sleep(wait);
       if (keepRetrying && !keepRetrying()) return;

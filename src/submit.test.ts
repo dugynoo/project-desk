@@ -88,3 +88,11 @@ test("an empty submit is a single Enter and a slash command is typed", async () 
   await typed.submit("s", "/compact", true);
   assert.deepEqual(typed.writes, ["/compact", "\r"]);
 });
+
+test("a slash command gets one Enter: it may open a picker, where another Enter would choose", async () => {
+  for (const typed of [false, true]) {
+    const h = harness("codex");
+    await h.submit("s", "/model", typed);
+    assert.equal(h.enters(), 1, typed ? "typed" : "pasted");
+  }
+});
