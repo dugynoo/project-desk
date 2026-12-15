@@ -22,7 +22,8 @@ button { font: inherit; color: inherit; }
 #app { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 
 .banner { flex: none; padding: calc(6px + env(safe-area-inset-top)) 16px 6px; text-align: center; font-size: 14px; background: var(--working); color: #111317; }
-.toast { position: fixed; left: 16px; right: 16px; bottom: 120px; z-index: 10; padding: 10px 14px; border-radius: 8px; background: var(--needs); color: #111317; font-size: 14px; }
+.toast { position: fixed; left: 16px; right: 16px; bottom: 120px; z-index: 10; padding: 10px 14px; border-radius: 8px; background: var(--working); color: #111317; font-size: 14px; }
+.toast.error { background: var(--needs); }
 .pair { margin: 0; padding: 32px 16px; color: var(--muted); text-align: center; }
 .pair p { margin: 0 0 16px; }
 .pair-form { display: flex; gap: 6px; max-width: 480px; margin: 0 auto; }

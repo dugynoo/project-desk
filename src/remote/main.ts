@@ -9,6 +9,7 @@ import type { RemoteSnapshot } from "../model.ts";
 import { PROTOCOL, REMOTE_KEYS, closeAction, optionKeys, parseServerMsg, reconnectDelay, tokenFromPairing, tokenRejected, type ChatItem, type ClientMsg, type ServerMsg } from "./protocol.ts";
 import { parseMarkdown, type Block, type Inline } from "./markdown.ts";
 import { dropTarget, reorder } from "./reorder.ts";
+import { keepScroll, type ChatBox } from "./chat-scroll.ts";
 import { b64url, fromB64url } from "../web-push.ts";
 
 type RemoteSession = RemoteSnapshot["sessions"][number];
@@ -186,8 +187,9 @@ function handle(msg: ServerMsg) {
   switch (msg.type) {
     case "snapshot":
       snapshot = msg.snapshot;
-      // Ponuka patrí starému stavu (napr. ⏸ pri session, ktorá už skončila).
-      closeSheet();
+      // Ponuka sa prekreslí, len keď sa zmenila (napr. ⏸ pri session, ktorá už skončila);
+      // desktop posiela snímky aj niekoľkokrát za sekundu a ponuka by sa zavrela pod rukou.
+      refreshSheet();
       setLang(snapshot.language);
       document.documentElement.lang = snapshot.language;
       // Prekreslenie by zahodilo ťahaný riadok; zoznam sa prekreslí po pustení.
@@ -214,7 +216,7 @@ function handle(msg: ServerMsg) {
         setMode("terminal");
         break;
       }
-      showToast(errorText(msg.code));
+      showToast(errorText(msg.code), "error");
       break;
     case "imageAttached":
       if (msg.id === openId) showToast(t("remote.imageAttached"));
@@ -222,9 +224,10 @@ function handle(msg: ServerMsg) {
   }
 }
 
-function showToast(text: string) {
+/** Oznámenie je žlté; červené len chyby, aby úspech (napr. vložený obrázok) nevyzeral ako pád. */
+function showToast(text: string, kind: "info" | "error" = "info") {
   document.querySelector(".toast")?.remove();
-  const el = h("div", "toast", text);
+  const el = h("div", kind === "error" ? "toast error" : "toast", text);
   el.setAttribute("role", "alert");
   document.body.append(el);
   clearTimeout(toastTimer);
@@ -363,21 +366,26 @@ function renderList() {
       add.type = "button";
       add.title = t("remote.newSession");
       add.setAttribute("aria-label", `${t("remote.newSession")}: ${p.name}`);
-      add.onclick = () => {
+      add.onclick = () => showSheet(() => {
+        const project = snapshot?.projects.find((x) => x.id === p.id);
+        if (!project) return null;
         const closed = (snapshot?.closed ?? []).filter((c) => c.projectId === p.id);
-        showSheet(`${t("remote.newSession")} · ${p.name}`, [
-          ...(["claude", "codex"] as const).map((provider) => ({
-            icon: "+",
-            label: provider === "claude" ? "Claude" : "Codex",
-            run: () => {
-              const id = crypto.randomUUID();
-              pendingOpen = id;
-              send({ type: "create", id, project: p.id, provider });
-            },
-          })),
-          { icon: "🕘", label: t("session.history", { n: closed.length }), run: () => showHistory(p.id, p.name) },
-        ]);
-      };
+        return {
+          title: `${t("remote.newSession")} · ${project.name}`,
+          actions: [
+            ...(["claude", "codex"] as const).map((provider) => ({
+              icon: "+",
+              label: provider === "claude" ? "Claude" : "Codex",
+              run: () => {
+                const id = crypto.randomUUID();
+                pendingOpen = id;
+                send({ type: "create", id, project: p.id, provider });
+              },
+            })),
+            { icon: "🕘", label: t("session.history", { n: closed.length }), run: () => showHistory(p.id, project.name) },
+          ],
+        };
+      });
       head.dataset.id = p.id;
       head.append(toggle, dragHandle(head, "project", p.id), add);
       root.append(head);
@@ -462,41 +470,76 @@ function menuActions(s: RemoteSession): { icon: string; label: string; run: () =
 
 /** Nedávno zatvorené sessions projektu; ťuknutie ju vráti do zoznamu, spustí a otvorí. */
 function showHistory(projectId: string, projectName: string) {
-  const closed = (snapshot?.closed ?? []).filter((c) => c.projectId === projectId);
-  if (!closed.length) return showToast(t("remote.historyEmpty"));
-  showSheet(`${t("session.history", { n: closed.length })} · ${projectName}`, closed.map((c) => ({
-    icon: "↺",
-    label: c.title,
-    run: () => {
-      pendingOpen = c.id;
-      send({ type: "restore", id: c.id });
-    },
-  })));
+  const closedOf = () => (snapshot?.closed ?? []).filter((c) => c.projectId === projectId);
+  if (!closedOf().length) return showToast(t("remote.historyEmpty"));
+  showSheet(() => {
+    const closed = closedOf();
+    if (!closed.length) return null;
+    return {
+      title: `${t("session.history", { n: closed.length })} · ${projectName}`,
+      actions: closed.map((c) => ({
+        icon: "↺",
+        label: c.title,
+        run: () => {
+          pendingOpen = c.id;
+          send({ type: "restore", id: c.id });
+        },
+      })),
+    };
+  });
 }
 
+interface SheetContent { title: string; actions: { icon: string; label: string; run: () => void }[] }
+
+/** Obsah otvorenej ponuky z aktuálneho snímku; `null`, keď už nemá zmysel (session skončila). */
+let sheetContent: (() => SheetContent | null) | null = null;
+let sheetSig = "";
+
 function closeSheet() {
+  sheetContent = null;
   document.querySelector(".sheet-backdrop")?.remove();
 }
 
 /** Ponuka po podržaní riadku (alebo pravom kliknutí), aj z ⋯ v hlavičke. */
 function openSheet(id: string) {
-  const s = snapshot?.sessions.find((x) => x.id === id);
-  closeSheet();
-  if (s) showSheet(s.title, menuActions(s));
+  showSheet(() => {
+    const s = snapshot?.sessions.find((x) => x.id === id);
+    return s ? { title: s.title, actions: menuActions(s) } : null;
+  });
 }
 
-function showSheet(title: string, actions: { icon: string; label: string; run: () => void }[]) {
+const sheetSignature = (c: SheetContent) => JSON.stringify([c.title, c.actions.map((a) => a.icon + a.label)]);
+
+function showSheet(content: () => SheetContent | null) {
   closeSheet();
+  const c = content();
+  if (!c) return;
+  sheetContent = content;
+  drawSheet(c);
+}
+
+/** Po novom snímku: rovnakú ponuku nechať tak, zmenenú prekresliť, neplatnú zavrieť. */
+function refreshSheet() {
+  if (!sheetContent) return;
+  const c = sheetContent();
+  if (!c) closeSheet();
+  else if (sheetSignature(c) !== sheetSig) drawSheet(c);
+}
+
+function drawSheet(c: SheetContent) {
+  document.querySelector(".sheet-backdrop")?.remove();
+  sheetSig = sheetSignature(c);
   const backdrop = h("div", "sheet-backdrop");
   const sheet = h("div", "sheet");
   sheet.setAttribute("role", "dialog");
-  sheet.append(h("div", "sheet-title", title));
-  for (const a of actions) {
+  sheet.append(h("div", "sheet-title", c.title));
+  c.actions.forEach((a, i) => {
     const b = h("button", "sheet-item", `${a.icon}  ${a.label}`);
     b.type = "button";
-    b.onclick = () => { closeSheet(); a.run(); };
+    // Akcia z najnovšieho snímku: rovnaký podpis znamená rovnakú položku na tom istom mieste.
+    b.onclick = () => { const run = sheetContent?.()?.actions[i]?.run ?? a.run; closeSheet(); run(); };
     sheet.append(b);
-  }
+  });
   const cancel = h("button", "sheet-item sheet-cancel", t("common.cancel"));
   cancel.type = "button";
   cancel.onclick = closeSheet;
@@ -808,7 +851,7 @@ function openSession(id: string) {
     showToast(t("remote.imageSending"));
     jpegBase64(picked)
       .then((data) => send({ type: "image", id, data }))
-      .catch(() => showToast(errorText("remote.imageInvalid")));
+      .catch(() => showToast(errorText("remote.imageInvalid"), "error"));
   };
   file.onchange = () => {
     const picked = file.files?.[0];
@@ -838,7 +881,7 @@ function openSession(id: string) {
     e.preventDefault();
     const image = files.find((f) => f.type.startsWith("image/"));
     if (image) attachImage(image);
-    else showToast(errorText("remote.imageInvalid"));
+    else showToast(errorText("remote.imageInvalid"), "error");
   });
   form.append(file, attach, input, sendBtn);
   form.onsubmit = (e) => {
@@ -990,6 +1033,9 @@ function appendChat(items: ChatItem[], reset: boolean) {
   const el = chatEl;
   if (!el) return;
   const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+  // Celý chat odznova (aj po návrate na stránku): kto čítal vyššie, ostane pri svojej správe.
+  const oldTop = el.scrollTop;
+  const before = reset && !atBottom ? chatBoxes(el) : null;
   const pending = [...el.querySelectorAll<HTMLElement>(".msg.pending")];
   if (reset) el.replaceChildren();
   if (items.length || pending.length) el.querySelector(".chat-empty")?.remove();
@@ -1005,9 +1051,19 @@ function appendChat(items: ChatItem[], reset: boolean) {
   // Ešte nezapísané správy ostávajú na konci.
   el.append(...pending);
   while (el.childElementCount > CHAT_DOM_LIMIT) el.firstElementChild?.remove();
-  if (reset || atBottom) el.scrollTop = el.scrollHeight;
+  if (before) el.scrollTop = keepScroll(before, oldTop, chatBoxes(el)) ?? el.scrollHeight;
+  else if (reset || atBottom) el.scrollTop = el.scrollHeight;
   const s = snapshot?.sessions.find((x) => x.id === openId);
   if (s) updateHeader(s);
+}
+
+/** Správy chatu v súradniciach obsahu pre `keepScroll`. */
+function chatBoxes(el: HTMLElement): ChatBox[] {
+  const origin = el.getBoundingClientRect().top - el.scrollTop;
+  return [...el.children].map((c) => {
+    const r = c.getBoundingClientRect();
+    return { text: c.textContent ?? "", top: r.top - origin, bottom: r.bottom - origin };
+  });
 }
 
 /** Odoslaná správa sa ukáže hneď, kým ju agent nezapíše do konverzácie (napr. /compact trvá). */
@@ -1231,7 +1287,7 @@ async function togglePush() {
       showToast(t("remote.pushEnabled"));
     }
   } catch {
-    showToast(errorText("remote.pushUnavailable"));
+    showToast(errorText("remote.pushUnavailable"), "error");
   } finally {
     pushBusy = false;
     renderBell();
@@ -1240,7 +1296,7 @@ async function togglePush() {
 
 /** Safari na iPhone ukáže upozornenia len aplikácii z plochy, ktorá má vlastné úložisko (a teda token). */
 function showInstallHint() {
-  showSheet(t("remote.pushInstall"), [{
+  showSheet(() => ({ title: t("remote.pushInstall"), actions: [{
     icon: "⧉",
     label: t("remote.copyLink"),
     run: () => {
@@ -1250,7 +1306,7 @@ function showInstallHint() {
       void navigator.clipboard.writeText(`${location.origin}${location.pathname}#t=${encodeURIComponent(token)}`)
         .then(() => showToast(t("remote.linkCopied")), () => {});
     },
-  }]);
+  }] }));
 }
 
 if (pushSupported) {
