@@ -10,11 +10,25 @@ import { PROTOCOL, REMOTE_KEYS, closeAction, optionKeys, parseServerMsg, reconne
 import { parseMarkdown, type Block, type Inline } from "./markdown.ts";
 import { dropTarget, reorder } from "./reorder.ts";
 import { keepScroll, type ChatBox } from "./chat-scroll.ts";
+import { parseDrafts, pruneDrafts, withDraft, type Drafts } from "./drafts.ts";
 import { b64url, fromB64url } from "../web-push.ts";
 
 type RemoteSession = RemoteSnapshot["sessions"][number];
 
 const TOKEN_KEY = "pd.remote.token";
+/** Rozpísané, neodoslané správy; len v tomto prehliadači, po odoslaní sa zmažú. */
+const DRAFTS_KEY = "pd.remote.drafts";
+
+function loadDrafts(): Drafts {
+  try { return parseDrafts(localStorage.getItem(DRAFTS_KEY)); } catch { return {}; }
+}
+
+function saveDrafts(drafts: Drafts) {
+  try {
+    if (Object.keys(drafts).length) localStorage.setItem(DRAFTS_KEY, JSON.stringify(drafts));
+    else localStorage.removeItem(DRAFTS_KEY);
+  } catch { /* súkromný režim */ }
+}
 const COLLAPSED_KEY = "pd.remote.collapsed";
 const app = document.getElementById("app")!;
 // Zoznam a otvorená session; na úzkej obrazovke sa striedajú, na širokej sú vedľa seba (CSS).
@@ -187,6 +201,11 @@ function handle(msg: ServerMsg) {
   switch (msg.type) {
     case "snapshot":
       snapshot = msg.snapshot;
+      { // Koncepty zatvorených sessions netreba držať.
+        const drafts = loadDrafts();
+        const kept = pruneDrafts(drafts, snapshot.sessions.map((x) => x.id));
+        if (Object.keys(kept).length !== Object.keys(drafts).length) saveDrafts(kept);
+      }
       // Ponuka sa prekreslí, len keď sa zmenila (napr. ⏸ pri session, ktorá už skončila);
       // desktop posiela snímky aj niekoľkokrát za sekundu a ponuka by sa zavrela pod rukou.
       refreshSheet();
@@ -840,6 +859,9 @@ function openSession(id: string) {
   input.autocomplete = "off";
   input.autocapitalize = "off";
   input.spellcheck = false;
+  // Rozpísaná správa ostane po prepnutí session aj keď prehliadač stránku medzitým načíta znova.
+  input.value = loadDrafts()[id] ?? "";
+  input.addEventListener("input", () => saveDrafts(withDraft(loadDrafts(), id, input.value)));
   const sendBtn = h("button", "send", t("remote.send"));
   sendBtn.type = "submit";
   // Obrázok: agent dostane cestu k nemu ako pri pretiahnutí súboru; text a Enter pošle používateľ.
@@ -890,6 +912,7 @@ function openSession(id: string) {
     send({ type: "submit", id, text: input.value });
     showPending(input.value);
     input.value = "";
+    saveDrafts(withDraft(loadDrafts(), id, ""));
     if (chatEl) chatEl.scrollTop = chatEl.scrollHeight;
   };
 
