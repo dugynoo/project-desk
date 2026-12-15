@@ -19,12 +19,18 @@ fn payload(input: &str) -> Option<String> {
 }
 
 /// Codex SessionStart: forward only the conversation ID and its source, never the prompt context.
-fn codex_payload(input: &str) -> Option<String> {
+/// `project`: the folder Desk launched Codex in (`hooks::CWD_ENV`).
+fn codex_payload(input: &str, project: Option<&str>) -> Option<String> {
     let v: Value = serde_json::from_str(input).ok()?;
     if v["hook_event_name"] != "SessionStart" { return None; }
     // Codex also starts unsaved helper threads in the same process (they inherit the `-c`
     // hook). They have no transcript and must not take over the conversation ID.
     if v.get("transcript_path").is_some_and(Value::is_null) { return None; }
+    // A task handed to another saved conversation (`send_message_to_thread`) resumes it in the
+    // same process, in that conversation's folder; the terminal stays on this one.
+    if let (Some(project), Some(cwd)) = (project, v["cwd"].as_str()) {
+        if !inside(cwd, project) { return None; }
+    }
     let id = v["session_id"].as_str()?;
     uuid::Uuid::parse_str(id).ok()?;
     let mut out = json!({"hook_event_name": "SessionStart", "session_id": id, "provider": "codex"});
@@ -32,6 +38,17 @@ fn codex_payload(input: &str) -> Option<String> {
         out["source"] = json!(source);
     }
     Some(out.to_string())
+}
+
+/// `path` is `folder` or inside it; on Windows and macOS without regard to case.
+fn inside(path: &str, folder: &str) -> bool {
+    let norm = |p: &str| {
+        let p = p.replace('\\', "/");
+        let p = p.trim_end_matches('/');
+        if cfg!(any(windows, target_os = "macos")) { p.to_lowercase() } else { p.to_owned() }
+    };
+    let (path, folder) = (norm(path), norm(folder));
+    path == folder || path.strip_prefix(&folder).is_some_and(|rest| rest.starts_with('/'))
 }
 
 fn background_payload(input: &str) -> Option<String> {
@@ -63,7 +80,7 @@ fn relay(arg: &str) -> Option<()> {
     if input.len() > 1_048_576 { return None; }
     let body = match arg {
         _ if background => background_payload(&input)?,
-        hooks::CODEX_RELAY_ARG => codex_payload(&input)?,
+        hooks::CODEX_RELAY_ARG => codex_payload(&input, std::env::var(hooks::CWD_ENV).ok().as_deref())?,
         _ => payload(&input)?,
     };
     let timeout = Duration::from_secs(1);
@@ -118,12 +135,32 @@ mod tests {
         let id = "01a17834-af49-7481-89d7-11fbccfcb6bc";
         let input = json!({"hook_event_name":"SessionStart", "session_id":id, "source":"resume",
             "cwd":"private", "transcript_path":"private", "model":"private", "permission_mode":"default"});
-        let out: Value = serde_json::from_str(&codex_payload(&input.to_string()).unwrap()).unwrap();
+        let out: Value = serde_json::from_str(&codex_payload(&input.to_string(), None).unwrap()).unwrap();
         assert_eq!(out, json!({"hook_event_name":"SessionStart", "session_id":id, "source":"resume", "provider":"codex"}));
-        assert!(codex_payload(&json!({"hook_event_name":"Stop", "session_id":id}).to_string()).is_none());
-        assert!(codex_payload(r#"{"hook_event_name":"SessionStart","session_id":"bad"}"#).is_none());
+        assert!(codex_payload(&json!({"hook_event_name":"Stop", "session_id":id}).to_string(), None).is_none());
+        assert!(codex_payload(r#"{"hook_event_name":"SessionStart","session_id":"bad"}"#, None).is_none());
         let helper = json!({"hook_event_name":"SessionStart", "session_id":id, "source":"startup", "transcript_path":null});
-        assert!(codex_payload(&helper.to_string()).is_none(), "an unsaved helper thread is not the conversation");
+        assert!(codex_payload(&helper.to_string(), None).is_none(), "an unsaved helper thread is not the conversation");
+    }
+
+    #[test]
+    fn codex_ignores_a_thread_from_another_folder() {
+        // Codex can hand a task to another saved conversation (`send_message_to_thread`); it resumes
+        // in the same process and starts with its own folder, but the terminal stays on this one.
+        let id = "01a165d4-170c-7bd0-b97c-bcf0870d54a2";
+        let start = |cwd: &str| json!({"hook_event_name":"SessionStart", "session_id":id, "source":"resume", "cwd":cwd, "transcript_path":"t"}).to_string();
+        let (project, other, inside) = if cfg!(windows) {
+            (r"C:\Users\a\Projects\ai-redakce-vsk", r"C:\Users\a\effistream-web", r"c:\users\a\projects\AI-REDAKCE-VSK\sub\")
+        } else {
+            ("/home/a/ai-redakce-vsk", "/home/a/effistream-web", "/home/a/ai-redakce-vsk/sub/")
+        };
+        assert!(codex_payload(&start(other), Some(project)).is_none(), "another project's conversation");
+        assert!(codex_payload(&start(&format!("{project}-old")), Some(project)).is_none(), "a sibling folder with the same prefix");
+        assert!(codex_payload(&start(project), Some(project)).is_some());
+        assert!(codex_payload(&start(inside), Some(project)).is_some(), "a subfolder, other case and separators on Windows");
+        assert!(codex_payload(&start(other), None).is_some(), "without the launch folder nothing is filtered");
+        let no_cwd = json!({"hook_event_name":"SessionStart", "session_id":id, "source":"resume"}).to_string();
+        assert!(codex_payload(&no_cwd, Some(project)).is_some(), "a Codex that sends no folder");
     }
 
     #[test]

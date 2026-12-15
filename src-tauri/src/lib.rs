@@ -178,6 +178,7 @@ async fn pty_spawn(
         env.push((hooks::PORT_ENV.to_owned(), h.port.to_string()));
         env.push((hooks::SETTINGS_ENV.to_owned(), h.settings_path.to_string_lossy().into_owned()));
         env.push((hooks::CODEX_HOOKS_ENV.to_owned(), hooks::codex_hooks_override(&h.executable, Path::new(&args.cwd))));
+        env.push((hooks::CWD_ENV.to_owned(), args.cwd.clone()));
         // A new launch ends the previous one's key, also when the session is no longer an agent.
         h.agent_keys.revoke(&args.id);
         // Agent messaging tools only for sessions the frontend marks as agent sessions.

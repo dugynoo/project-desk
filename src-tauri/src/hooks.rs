@@ -18,6 +18,8 @@ pub const TOKEN_ENV: &str = "PROJECT_DESK_HOOK_TOKEN";
 pub const SESSION_ENV: &str = "PROJECT_DESK_SESSION_ID";
 pub const SETTINGS_ENV: &str = "PROJECT_DESK_HOOK_SETTINGS";
 pub const PORT_ENV: &str = "PROJECT_DESK_HOOK_PORT";
+/// The folder Desk launched the session in; the Codex relay ignores conversations from elsewhere.
+pub const CWD_ENV: &str = "PROJECT_DESK_CWD";
 pub const RELAY_ARG: &str = "--project-desk-session-start";
 pub const CODEX_RELAY_ARG: &str = "--project-desk-codex-hook";
 pub const CODEX_HOOKS_ENV: &str = "PROJECT_DESK_CODEX_HOOKS";
