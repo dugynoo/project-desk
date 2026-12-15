@@ -29,6 +29,12 @@ pub enum ClientMsg {
     /// Zatvorená session z histórie späť do zoznamu a spustiť.
     Restore { id: String },
     Rename { id: String, title: String },
+    /// Projekt `id` pred (`after: false`) alebo za projekt `to`, ako ťahanie v sidebare.
+    MoveProject { id: String, to: String, after: bool },
+    /// Session `id` pred alebo za session `to` v tom istom projekte.
+    MoveSession { id: String, to: String, after: bool },
+    /// Skryť / zobraziť session v zozname (proces beží ďalej).
+    Hide { id: String, hidden: bool },
     /// Chat zo session súboru (`chat.rs`); veľkosť PTY nemení.
     ChatOpen { id: String },
     ChatClose { id: String },
@@ -126,6 +132,16 @@ mod tests {
         assert_eq!(m, ClientMsg::Restore { id: "s1".into() });
         let m: ClientMsg = serde_json::from_str(r#"{"type":"rename","id":"s1","title":"Nový"}"#).unwrap();
         assert_eq!(m, ClientMsg::Rename { id: "s1".into(), title: "Nový".into() });
+    }
+
+    #[test]
+    fn move_and_hide_parse() {
+        let m: ClientMsg = serde_json::from_str(r#"{"type":"moveProject","id":"p1","to":"p2","after":true}"#).unwrap();
+        assert_eq!(m, ClientMsg::MoveProject { id: "p1".into(), to: "p2".into(), after: true });
+        let m: ClientMsg = serde_json::from_str(r#"{"type":"moveSession","id":"s1","to":"s2","after":false}"#).unwrap();
+        assert_eq!(m, ClientMsg::MoveSession { id: "s1".into(), to: "s2".into(), after: false });
+        let m: ClientMsg = serde_json::from_str(r#"{"type":"hide","id":"s1","hidden":true}"#).unwrap();
+        assert_eq!(m, ClientMsg::Hide { id: "s1".into(), hidden: true });
     }
 
     #[test]

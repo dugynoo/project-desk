@@ -112,6 +112,10 @@ pub fn events(app: AppHandle) -> server::Events {
                 app.emit("remote-action", serde_json::json!({ "id": id, "action": action.as_str() }))
             }
             RemoteEvent::Rename { id, title } => app.emit("remote-rename", serde_json::json!({ "id": id, "title": title })),
+            RemoteEvent::Move { kind, id, to, after } => {
+                app.emit("remote-move", serde_json::json!({ "kind": kind, "id": id, "to": to, "after": after }))
+            }
+            RemoteEvent::Hide { id, hidden } => app.emit("remote-hide", serde_json::json!({ "id": id, "hidden": hidden })),
             RemoteEvent::Submit { id, text, typed } => {
                 app.emit("remote-submit", serde_json::json!({ "id": id, "text": text, "typed": typed }))
             }

@@ -48,7 +48,8 @@ impl RemotePty for crate::pty::PtyManager {
 /// Statický súbor mobilnej stránky podľa cesty (bez úvodného `/`, s prípadným `?query`): obsah a MIME typ.
 pub type Assets = Arc<dyn Fn(&str) -> Option<(Vec<u8>, String)> + Send + Sync>;
 
-/// Udalosti pre desktop: `remote-watching` `{ ids }`, `remote-size` `{ id }`, `remote-action` `{ id, action }` a `remote-rename` `{ id, title }`.
+/// Udalosti pre desktop: `remote-watching` `{ ids }`, `remote-size` `{ id }`, `remote-action` `{ id, action }`,
+/// `remote-rename` `{ id, title }`, `remote-move` `{ kind, id, to, after }` a `remote-hide` `{ id, hidden }`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RemoteEvent {
     Watching { ids: Vec<String> },
@@ -57,6 +58,9 @@ pub enum RemoteEvent {
     SizeReleased { id: String },
     Action { id: String, action: SessionAction },
     Rename { id: String, title: String },
+    /// Nové poradie; `kind` je `"project"` alebo `"session"`. Pravidlá poradia uplatní desktop.
+    Move { kind: &'static str, id: String, to: String, after: bool },
+    Hide { id: String, hidden: bool },
     /// Prompt from the phone (`remote-submit`); the desktop knows when the agent starts its turn.
     Submit { id: String, text: String, typed: bool },
     /// Mobil chce novú session (`id` je UUID od mobilu).
@@ -678,6 +682,12 @@ impl Conn {
                 (self.s.events)(RemoteEvent::Rename { id, title: title.to_owned() });
                 true
             }
+            ClientMsg::MoveProject { id, to, after } => self.forward_move("project", id, to, after),
+            ClientMsg::MoveSession { id, to, after } => self.forward_move("session", id, to, after),
+            ClientMsg::Hide { id, hidden } => {
+                (self.s.events)(RemoteEvent::Hide { id, hidden });
+                true
+            }
             ClientMsg::Create { id, project, provider } => {
                 if uuid::Uuid::parse_str(&id).is_err() || project.is_empty() || project.len() > 200 {
                     return self.error(&id, "remote.createFailed".into()).await;
@@ -697,6 +707,15 @@ impl Conn {
                 true
             }
         }
+    }
+
+    /// Nezmyselný presun (prázdne alebo dlhé ID, na seba samého) sa ticho zahodí; neznáme ID ignoruje desktop.
+    fn forward_move(&self, kind: &'static str, id: String, to: String, after: bool) -> bool {
+        let valid = |s: &str| !s.is_empty() && s.len() <= 200;
+        if valid(&id) && valid(&to) && id != to {
+            (self.s.events)(RemoteEvent::Move { kind, id, to, after });
+        }
+        true
     }
 
     /// Pošle zmeškané udalosti a čerstvú históriu `ids`; pri pretečení frontu (`lagged`)
@@ -1017,6 +1036,23 @@ mod tests {
         send(&mut ws, json!({"type": "rename", "id": "s", "title": "  Oprava  "})).await;
         let is_rename = |e: &RemoteEvent| matches!(e, RemoteEvent::Rename { .. });
         assert_eq!(event(&mut h, is_rename).await, RemoteEvent::Rename { id: "s".into(), title: "Oprava".into() });
+    }
+
+    #[tokio::test]
+    async fn move_and_hide_are_forwarded() {
+        let mut h = harness().await;
+        let mut ws = connect(&h).await;
+        let is_move = |e: &RemoteEvent| matches!(e, RemoteEvent::Move { .. });
+        for bad in [json!({"id": "p1", "to": "p1"}), json!({"id": "", "to": "p2"}), json!({"id": "p1", "to": "x".repeat(201)})] {
+            send(&mut ws, json!({"type": "moveProject", "id": bad["id"], "to": bad["to"], "after": false})).await;
+        }
+        send(&mut ws, json!({"type": "moveProject", "id": "p1", "to": "p2", "after": true})).await;
+        assert_eq!(event(&mut h, is_move).await, RemoteEvent::Move { kind: "project", id: "p1".into(), to: "p2".into(), after: true });
+        send(&mut ws, json!({"type": "moveSession", "id": "s1", "to": "s2", "after": false})).await;
+        assert_eq!(event(&mut h, is_move).await, RemoteEvent::Move { kind: "session", id: "s1".into(), to: "s2".into(), after: false });
+        send(&mut ws, json!({"type": "hide", "id": "s", "hidden": true})).await;
+        let is_hide = |e: &RemoteEvent| matches!(e, RemoteEvent::Hide { .. });
+        assert_eq!(event(&mut h, is_hide).await, RemoteEvent::Hide { id: "s".into(), hidden: true });
     }
 
     #[tokio::test]
