@@ -1,2 +1,7 @@
-- Phone remote control: after the PC restarts, the phone reconnects by itself as soon as Tailscale is up. Before, the app added to the home screen could ask to pair again even though its pairing code was still valid, and it worked again only after opening Settings on the PC.
-- Phone remote control: the phone asks to pair again only when the pairing code has really changed; any other refused connection is retried.
+- Phone remote control: drag projects and sessions into a new order with the ⋮⋮ handle, by mouse or by finger, and hide or show sessions from the session menu. Hidden sessions appear under "Hidden: N", as on the desktop, and every change shows on the desktop too.
+- Phone remote control: the "+" menu and the session menu no longer close by themselves a moment after they open.
+- Phone remote control: coming back to the page keeps the chat where you were reading instead of jumping to the end.
+- Phone remote control: a message you started typing stays when you switch sessions or come back to the page.
+- Phone remote control: ordinary notices, such as an attached image, are yellow; only errors are red.
+- Codex: after a slash command such as /model, Project Desk no longer presses Enter again, which chose a model in the picker before you could.
+- Codex: when Codex hands a task to another saved conversation, the session stays on its own conversation. Before, the phone chat and the status could follow the other conversation, and restarting the session could resume it.
