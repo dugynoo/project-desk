@@ -319,6 +319,8 @@ function fillRow(s: RemoteSession) {
 }
 
 function renderList() {
+  // Prestavenie zoznamu by zahodilo ťahaný úchyt; prekreslí sa po pustení.
+  if (drag) { renderAfterDrag = true; return; }
   mount();
   const sig = listSignature();
   if (listSig === sig) {
@@ -549,6 +551,7 @@ interface Drag {
   handle: HTMLElement;
   pointerId: number;
   startY: number;
+  x: number;
   y: number;
   started: boolean;
   target: { to: string; after: boolean } | null;
@@ -563,6 +566,8 @@ let swallowClick = false;
 const DRAG_START_PX = 4;
 const EDGE_PX = 48;
 const EDGE_STEP_PX = 8;
+/** Klik, ktorý prehliadač pošle hneď po pustení; neskorší klik (napr. Enter v poli) už nepohltí. */
+const SWALLOW_MS = 300;
 
 addEventListener("pointerdown", () => { swallowClick = false; }, true);
 addEventListener("click", (e) => {
@@ -590,15 +595,16 @@ function startDrag(e: PointerEvent, el: HTMLElement, handle: HTMLElement, kind: 
   e.stopPropagation();
   handle.setPointerCapture(e.pointerId);
   const line = h("div", "drop-line");
-  drag = { kind, id, projectId, el, handle, pointerId: e.pointerId, startY: e.clientY, y: e.clientY, started: false, target: null, line, frame: 0 };
-  handle.addEventListener("pointermove", onDragMove);
-  handle.addEventListener("pointerup", onDragEnd);
-  handle.addEventListener("pointercancel", onDragCancel);
-  handle.addEventListener("lostpointercapture", onDragCancel);
+  drag = { kind, id, projectId, el, handle, pointerId: e.pointerId, startY: e.clientY, x: e.clientX, y: e.clientY, started: false, target: null, line, frame: 0 };
+  // Na okne, nie na úchyte: pustenie musí ťahanie ukončiť, aj keby úchyt medzitým zmizol.
+  addEventListener("pointermove", onDragMove, true);
+  addEventListener("pointerup", onDragEnd, true);
+  addEventListener("pointercancel", onDragCancel, true);
 }
 
 function onDragMove(e: PointerEvent) {
   if (!drag || e.pointerId !== drag.pointerId) return;
+  drag.x = e.clientX;
   drag.y = e.clientY;
   if (!drag.started) {
     if (Math.abs(drag.y - drag.startY) < DRAG_START_PX) return;
@@ -639,10 +645,12 @@ function dropBoxes(d: Drag): { id: string; top: number; bottom: number }[] {
 function updateDropTarget() {
   if (!drag) return;
   const boxes = dropBoxes(drag);
-  drag.target = dropTarget(boxes, drag.y, drag.id);
+  const list = listEl.getBoundingClientRect();
+  // Mimo zoznamu (napr. nad otvorenou session vedľa neho) sa nič nepresunie.
+  const inside = drag.x >= list.left && drag.x <= list.right;
+  drag.target = inside ? dropTarget(boxes, drag.y, drag.id) : null;
   const box = drag.target && boxes.find((b) => b.id === drag!.target!.to);
   if (!box) { drag.line.hidden = true; return; }
-  const list = listEl.getBoundingClientRect();
   drag.line.hidden = false;
   drag.line.style.top = `${(drag.target!.after ? box.bottom : box.top) - 1}px`;
   drag.line.style.left = `${list.left}px`;
@@ -654,21 +662,21 @@ function onDragEnd(e: PointerEvent) {
   const d = endDrag();
   if (!d.started) return;
   swallowClick = true;
+  setTimeout(() => { swallowClick = false; }, SWALLOW_MS);
   if (d.target) applyMove(d.kind, d.id, d.target);
 }
 
-function onDragCancel() {
-  if (drag) endDrag();
+function onDragCancel(e: PointerEvent) {
+  if (drag && e.pointerId === drag.pointerId) endDrag();
 }
 
 function endDrag(): Drag {
   const d = drag!;
   drag = null;
   cancelAnimationFrame(d.frame);
-  d.handle.removeEventListener("pointermove", onDragMove);
-  d.handle.removeEventListener("pointerup", onDragEnd);
-  d.handle.removeEventListener("pointercancel", onDragCancel);
-  d.handle.removeEventListener("lostpointercapture", onDragCancel);
+  removeEventListener("pointermove", onDragMove, true);
+  removeEventListener("pointerup", onDragEnd, true);
+  removeEventListener("pointercancel", onDragCancel, true);
   d.line.remove();
   d.el.classList.remove("dragging");
   document.body.classList.remove("drag-active");

@@ -8,21 +8,13 @@ export interface RowBox {
 }
 
 /**
- * Riadok pod `y` (horná polovica = pred neho, dolná = za neho); nad prvým a pod posledným krajný riadok.
- * `null`, keď by sa ťahaný riadok pustil sám na seba alebo nie je kam.
+ * Riadok pod `y` (horná polovica = pred neho, dolná = za neho). `null` mimo riadkov (nad prvým, pod posledným)
+ * a keď by sa ťahaný riadok pustil sám na seba: pustenie mimo zoznamu nič nepresunie.
  */
 export function dropTarget(rows: RowBox[], y: number, dragged: string): { to: string; after: boolean } | null {
-  if (!rows.length) return null;
-  const first = rows[0]!;
-  const last = rows[rows.length - 1]!;
-  let target: { to: string; after: boolean };
-  if (y < first.top) target = { to: first.id, after: false };
-  else if (y >= last.bottom) target = { to: last.id, after: true };
-  else {
-    const row = rows.find((r) => y >= r.top && y < r.bottom) ?? rows.find((r) => y < r.bottom) ?? last;
-    target = { to: row.id, after: y >= (row.top + row.bottom) / 2 };
-  }
-  return target.to === dragged ? null : target;
+  const row = rows.find((r) => y >= r.top && y < r.bottom);
+  if (!row || row.id === dragged) return null;
+  return { to: row.id, after: y >= (row.top + row.bottom) / 2 };
 }
 
 /** Nové pole s `id` pred alebo za `to`; neznáme ID alebo presun na seba vráti pôvodné pole. */
