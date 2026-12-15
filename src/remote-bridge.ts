@@ -1,6 +1,6 @@
 import { call, on } from "./ipc.ts";
 import { errorText } from "./i18n.ts";
-import { remoteChatSources, remoteSnapshot, renameSession, restoreSession, upsertPushSubscription, type PersistedState, type Project, type Session, type Status } from "./model.ts";
+import { remoteChatSources, remoteMove, remoteSnapshot, renameSession, restoreSession, setSessionHidden, upsertPushSubscription, type PersistedState, type Project, type Session, type Status } from "./model.ts";
 import type { RemoteStatus } from "./remote/protocol.ts";
 import { reclaimSize, type Runtime } from "./terminal-runtime.ts";
 import { createVapidKeys, encryptPayload, toBase64, vapidAuthorization } from "./web-push.ts";
@@ -154,6 +154,19 @@ export function createRemoteBridge(deps: Dependencies) {
       deps.save();
       deps.renderSidebar();
       deps.renderPaneHeads();
+      publish();
+    });
+    // Poradie a skrytie z mobilu: rovnaké pravidlá ako v sidebare.
+    await on("remote-move", payload => {
+      if (!remoteMove(getState(), payload.kind, payload.id, payload.to, payload.after)) return;
+      deps.save();
+      deps.renderSidebar();
+      publish();
+    });
+    await on("remote-hide", payload => {
+      if (!setSessionHidden(getState(), payload.id, payload.hidden)) return;
+      deps.save();
+      deps.renderSidebar();
       publish();
     });
     // Text from the phone's field is sent here: only the desktop knows when the agent started its turn.

@@ -17,6 +17,8 @@ import {
   remoteChatSources,
   remoteSnapshot,
   renameSession,
+  remoteMove,
+  setSessionHidden,
   codexHooksFit,
   backgroundStatus,
   AGENT_INPUT_MODES_RESET,
@@ -1289,22 +1291,24 @@ function remoteFixture() {
   })).state;
 }
 
-test("remoteSnapshot omits hidden sessions and conversation data", () => {
+test("remoteSnapshot marks hidden sessions and omits conversation data", () => {
   const snap = remoteSnapshot(remoteFixture(), () => "idle", (id) => id === "s1", (id) => id === "s1");
-  assert.deepEqual(snap.sessions.map((s) => s.id), ["s3", "s1"]);
-  assert.deepEqual(Object.keys(snap.sessions[0]).sort(), ["canPause", "chat", "id", "projectId", "provider", "running", "status", "title"]);
-  assert.equal(snap.sessions[0].chat, true);
-  assert.equal(snap.sessions[1].running, true);
-  assert.equal(snap.sessions[1].canPause, true);
-  assert.equal(snap.sessions[0].canPause, false);
-  assert.equal(snap.sessions[0].running, false);
+  assert.deepEqual(snap.sessions.map((s) => s.id), ["s2", "s3", "s1"]);
+  assert.deepEqual(snap.sessions.map((s) => s.hidden), [true, false, false]);
+  assert.deepEqual(Object.keys(snap.sessions[0]).sort(), ["canPause", "chat", "hidden", "id", "projectId", "provider", "running", "status", "title"]);
+  assert.equal(snap.sessions[1].chat, true);
+  assert.equal(snap.sessions[2].running, true);
+  assert.equal(snap.sessions[2].canPause, true);
+  assert.equal(snap.sessions[1].canPause, false);
+  assert.equal(snap.sessions[1].running, false);
 });
 
-test("remoteChatSources maps visible agent sessions to their conversation", () => {
+test("remoteChatSources maps agent sessions, hidden too, to their conversation", () => {
   const state = remoteFixture();
   state.sessions.push({ ...state.sessions[0], id: "sh", provider: "shell" });
   assert.deepEqual(remoteChatSources(state), {
     s1: { provider: "claude", agentId: "11111111-1111-4111-8111-111111111111" },
+    s2: { provider: "claude", agentId: "11111111-1111-4111-8111-111111111111" },
     s3: { provider: "claude", agentId: "11111111-1111-4111-8111-111111111111" },
   });
 });
@@ -1315,7 +1319,7 @@ test("remoteSnapshot lists closed sessions of existing projects, metadata only",
   state.closedSessions.push({ ...state.closedSessions[0], id: "gone", projectId: "missing" });
   const snap = remoteSnapshot(state, () => "idle", () => false, () => false);
   assert.deepEqual(snap.closed, [{ id: "s1", projectId: "p1", title: "s1", provider: "claude" }]);
-  assert.deepEqual(snap.sessions.map((s) => s.id), ["s3"]);
+  assert.deepEqual(snap.sessions.map((s) => s.id), ["s2", "s3"]);
 });
 
 test("renameSession trims and ignores empty or unchanged titles", () => {
@@ -1326,6 +1330,30 @@ test("renameSession trims and ignores empty or unchanged titles", () => {
   assert.equal(renameSession(state, "s1", "Oprava"), false);
   assert.equal(renameSession(state, "missing", "x"), false);
   assert.equal(state.sessions.find((s) => s.id === "s1")!.title, "Oprava");
+});
+
+test("remoteMove project follows desktop pin rules", () => {
+  const state = remoteFixture();
+  assert.equal(remoteMove(state, "project", "p1", "p2", false), true);
+  assert.deepEqual(orderedProjects(state.projects).map((p) => p.id), ["p1", "p2"]);
+  assert.equal(state.projects.find((p) => p.id === "p1")!.pinned, true);
+  assert.equal(remoteMove(state, "project", "missing", "p2", false), false);
+});
+
+test("remoteMove session stays inside its project", () => {
+  const state = remoteFixture();
+  assert.equal(remoteMove(state, "session", "s3", "s2", false), true);
+  assert.deepEqual(sessionsOf(state, "p2").map((s) => s.id), ["s3", "s2"]);
+  assert.equal(remoteMove(state, "session", "s1", "s2", true), false);
+  assert.deepEqual(state.sessions.map((s) => s.id), ["s1", "s3", "s2"]);
+});
+
+test("setSessionHidden reports only real changes", () => {
+  const state = remoteFixture();
+  assert.equal(setSessionHidden(state, "s1", true), true);
+  assert.equal(state.sessions.find((s) => s.id === "s1")!.hidden, true);
+  assert.equal(setSessionHidden(state, "s1", true), false);
+  assert.equal(setSessionHidden(state, "missing", true), false);
 });
 
 test("remoteSnapshot keeps pinned projects first", () => {

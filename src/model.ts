@@ -540,8 +540,9 @@ export interface RemoteSnapshot {
   /**
    * `canPause`: mobil môže agenta pozastaviť (ako ⏸ na desktope); zastavenú session môže spustiť znova.
    * `chat`: konverzácia sa dá čítať ako chat (zdroj pozná len server, pozri `remoteChatSources`).
+   * `hidden`: skrytá v sidebare; mobil ju ukáže až po rozbalení „Skryté: N“.
    */
-  sessions: { id: string; projectId: string; title: string; provider: Provider; status: Status; running: boolean; canPause: boolean; chat: boolean }[];
+  sessions: { id: string; projectId: string; title: string; provider: Provider; status: Status; running: boolean; canPause: boolean; chat: boolean; hidden: boolean }[];
   /** Nedávno zatvorené sessions (história), ktoré mobil vie obnoviť. */
   closed: { id: string; projectId: string; title: string; provider: Provider }[];
 }
@@ -552,13 +553,13 @@ export type ChatProvider = "claude" | "codex";
 export function remoteChatSources(state: PersistedState): Record<string, { provider: ChatProvider; agentId: string }> {
   const out: Record<string, { provider: ChatProvider; agentId: string }> = {};
   for (const s of state.sessions) {
-    if (s.hidden || (s.provider !== "claude" && s.provider !== "codex") || !isUuid(s.agentSessionId)) continue;
+    if ((s.provider !== "claude" && s.provider !== "codex") || !isUuid(s.agentSessionId)) continue;
     out[s.id] = { provider: s.provider, agentId: s.agentSessionId };
   }
   return out;
 }
 
-/** Projekty v poradí ako v sidebare (pripnuté hore), bez skrytých sessions. */
+/** Projekty v poradí ako v sidebare (pripnuté hore); skryté sessions s príznakom `hidden`. */
 export function remoteSnapshot(
   state: PersistedState,
   statusOf: (id: string) => Status,
@@ -569,10 +570,10 @@ export function remoteSnapshot(
   const order = new Map(projects.map((p, i) => [p.id, i]));
   // Pole po poli, nikdy spread Session: konverzačné dáta nesmú odísť.
   const sessions = state.sessions
-    .filter((s) => !s.hidden && order.has(s.projectId))
+    .filter((s) => order.has(s.projectId))
     .sort((a, b) => order.get(a.projectId)! - order.get(b.projectId)!)
     .map((s) => ({ id: s.id, projectId: s.projectId, title: s.title, provider: s.provider, status: statusOf(s.id), running: running(s.id), canPause: canPause(s.id),
-      chat: (s.provider === "claude" || s.provider === "codex") && isUuid(s.agentSessionId) }));
+      chat: (s.provider === "claude" || s.provider === "codex") && isUuid(s.agentSessionId), hidden: s.hidden === true }));
   const closed = state.closedSessions
     .filter((s) => order.has(s.projectId))
     .map((s) => ({ id: s.id, projectId: s.projectId, title: s.title, provider: s.provider }));
@@ -585,6 +586,28 @@ export function renameSession(state: PersistedState, id: string, title: string):
   const next = title.trim().slice(0, 300);
   if (!s || !next || next === s.title) return false;
   s.title = next;
+  return true;
+}
+
+/** Presun z mobilu podľa pravidiel sidebaru (`moveProject` / `moveSession`). true = poradie sa zmenilo. */
+export function remoteMove(state: PersistedState, kind: "project" | "session", id: string, to: string, after: boolean): boolean {
+  if (kind === "project") {
+    const next = moveProject(state.projects, id, to, after);
+    if (next === state.projects) return false;
+    state.projects = next;
+    return true;
+  }
+  const next = moveSession(state.sessions, id, to, after);
+  if (next === state.sessions) return false;
+  state.sessions = next;
+  return true;
+}
+
+/** Skryť / zobraziť session (z mobilu); true = zmenilo sa. */
+export function setSessionHidden(state: PersistedState, id: string, hidden: boolean): boolean {
+  const s = state.sessions.find((x) => x.id === id);
+  if (!s || (s.hidden === true) === hidden) return false;
+  s.hidden = hidden;
   return true;
 }
 
