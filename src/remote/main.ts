@@ -8,6 +8,7 @@ import { errorText, setLang, t, type Key } from "../i18n.ts";
 import type { RemoteSnapshot } from "../model.ts";
 import { PROTOCOL, REMOTE_KEYS, closeAction, optionKeys, parseServerMsg, reconnectDelay, tokenFromPairing, tokenRejected, type ChatItem, type ClientMsg, type ServerMsg } from "./protocol.ts";
 import { parseMarkdown, type Block, type Inline } from "./markdown.ts";
+import { dropTarget, reorder } from "./reorder.ts";
 import { b64url, fromB64url } from "../web-push.ts";
 
 type RemoteSession = RemoteSnapshot["sessions"][number];
@@ -189,7 +190,9 @@ function handle(msg: ServerMsg) {
       closeSheet();
       setLang(snapshot.language);
       document.documentElement.lang = snapshot.language;
-      render();
+      // Prekreslenie by zahodilo ťahaný riadok; zoznam sa prekreslí po pustení.
+      if (drag) renderAfterDrag = true;
+      else render();
       openPending();
       if (snapshot.pushKey !== pushKeySeen) { pushKeySeen = snapshot.pushKey; void syncPush(); }
       break;
@@ -295,7 +298,8 @@ function toggleProject(id: string) {
 function listSignature(): string {
   if (!snapshot) return "";
   return snapshot.projects
-    .map((p) => `${p.id}:${p.name}:${collapsed.has(p.id) ? "-" : "+"}:` + snapshot!.sessions.filter((s) => s.projectId === p.id).map((s) => s.id).join(","))
+    .map((p) => `${p.id}:${p.name}:${collapsed.has(p.id) ? "-" : "+"}${showHidden.has(p.id) ? "h" : ""}:`
+      + snapshot!.sessions.filter((s) => s.projectId === p.id).map((s) => `${s.id}${s.hidden ? "~" : ""}`).join(","))
     .join("|");
 }
 
@@ -308,7 +312,7 @@ function fillGroupDots() {
 function fillRow(s: RemoteSession) {
   const r = rowEls.get(s.id);
   if (!r) return;
-  r.row.className = `row${s.running ? "" : " dim"}${s.id === openId ? " active" : ""}`;
+  r.row.className = `row${s.running ? "" : " dim"}${s.hidden ? " is-hidden" : ""}${s.id === openId ? " active" : ""}`;
   r.dot.className = `dot ${statusOf(s)}`;
   r.title.textContent = s.title;
   r.status.textContent = statusLabel(s);
@@ -372,24 +376,41 @@ function renderList() {
           { icon: "🕘", label: t("session.history", { n: closed.length }), run: () => showHistory(p.id, p.name) },
         ]);
       };
-      head.append(toggle, add);
+      head.dataset.id = p.id;
+      head.append(toggle, dragHandle(head, "project", p.id), add);
       root.append(head);
       if (isCollapsed) continue;
+      // Ako v sidebare: skryté sú na svojom mieste, len keď ich používateľ rozbalí.
+      const hiddenCount = sessions.filter((s) => s.hidden).length;
+      const showingHidden = showHidden.has(p.id);
       for (const s of sessions) {
+        if (s.hidden && !showingHidden) continue;
         const row = h("button", "row");
         row.type = "button";
+        row.dataset.id = s.id;
+        row.dataset.project = p.id;
         const text = h("span", "row-text");
         const title = h("span", "row-title");
         const status = h("span", "row-status");
         const dot = h("span", "dot");
         dot.setAttribute("aria-hidden", "true");
         text.append(title, status);
-        row.append(dot, text);
+        row.append(dot, text, dragHandle(row, "session", s.id, p.id));
         row.onclick = () => openSession(s.id);
         onLongPress(row, s.id);
         root.append(row);
         rowEls.set(s.id, { row, dot, title, status });
         fillRow(s);
+      }
+      if (hiddenCount) {
+        const more = h("button", "hidden-toggle", t(showingHidden ? "sidebar.collapseHidden" : "sidebar.hiddenCount", { n: hiddenCount }));
+        more.type = "button";
+        more.setAttribute("aria-expanded", String(showingHidden));
+        more.onclick = () => {
+          if (!showHidden.delete(p.id)) showHidden.add(p.id);
+          renderList();
+        };
+        root.append(more);
       }
     }
   }
@@ -413,7 +434,7 @@ function sessionActions(s: RemoteSession): { icon: string; label: string; run: (
   return [];
 }
 
-/** Celá ponuka session: pauza/spustenie, premenovanie a zatvorenie (session ide do histórie). */
+/** Celá ponuka session: pauza/spustenie, premenovanie, skrytie a zatvorenie (session ide do histórie). */
 function menuActions(s: RemoteSession): { icon: string; label: string; run: () => void }[] {
   return [
     ...sessionActions(s),
@@ -425,6 +446,7 @@ function menuActions(s: RemoteSession): { icon: string; label: string; run: () =
         if (title && title !== s.title) send({ type: "rename", id: s.id, title });
       },
     },
+    { icon: "👁", label: t(s.hidden ? "session.unhide" : "session.hide"), run: () => send({ type: "hide", id: s.id, hidden: !s.hidden }) },
     {
       icon: "✕",
       label: t("common.close"),
@@ -512,6 +534,166 @@ function onLongPress(row: HTMLElement, id: string) {
     e.stopImmediatePropagation();
     e.preventDefault();
   }, true);
+}
+
+/** Rozbalené skryté sessions podľa projektu; ako v sidebare sa nepamätajú. */
+const showHidden = new Set<string>();
+
+type DragKind = "project" | "session";
+interface Drag {
+  kind: DragKind;
+  id: string;
+  /** Session sa presúva len v rámci svojho projektu. */
+  projectId?: string;
+  el: HTMLElement;
+  handle: HTMLElement;
+  pointerId: number;
+  startY: number;
+  y: number;
+  started: boolean;
+  target: { to: string; after: boolean } | null;
+  line: HTMLElement;
+  frame: number;
+}
+let drag: Drag | null = null;
+/** Snímok prišiel počas ťahania; zoznam sa prekreslí po pustení. */
+let renderAfterDrag = false;
+/** Klik po ťahaní neotvorí session ani nezbalí projekt. */
+let swallowClick = false;
+const DRAG_START_PX = 4;
+const EDGE_PX = 48;
+const EDGE_STEP_PX = 8;
+
+addEventListener("pointerdown", () => { swallowClick = false; }, true);
+addEventListener("click", (e) => {
+  if (!swallowClick) return;
+  swallowClick = false;
+  e.stopPropagation();
+  e.preventDefault();
+}, true);
+
+/** Úchyt `⋮⋮`: len za neho sa ťahá, takže scroll a podržanie riadku (ponuka) ostávajú. */
+function dragHandle(el: HTMLElement, kind: DragKind, id: string, projectId?: string): HTMLElement {
+  const handle = h("span", "handle", "⋮⋮");
+  handle.title = t("remote.reorder");
+  handle.setAttribute("aria-hidden", "true");
+  handle.addEventListener("pointerdown", (e) => startDrag(e, el, handle, kind, id, projectId));
+  // Ťuknutie na úchyt bez ťahania nič neotvorí.
+  handle.addEventListener("click", (e) => { e.stopPropagation(); e.preventDefault(); });
+  handle.addEventListener("contextmenu", (e) => { e.stopPropagation(); e.preventDefault(); });
+  return handle;
+}
+
+function startDrag(e: PointerEvent, el: HTMLElement, handle: HTMLElement, kind: DragKind, id: string, projectId?: string) {
+  if (drag || e.button !== 0) return;
+  e.preventDefault();
+  e.stopPropagation();
+  handle.setPointerCapture(e.pointerId);
+  const line = h("div", "drop-line");
+  drag = { kind, id, projectId, el, handle, pointerId: e.pointerId, startY: e.clientY, y: e.clientY, started: false, target: null, line, frame: 0 };
+  handle.addEventListener("pointermove", onDragMove);
+  handle.addEventListener("pointerup", onDragEnd);
+  handle.addEventListener("pointercancel", onDragCancel);
+  handle.addEventListener("lostpointercapture", onDragCancel);
+}
+
+function onDragMove(e: PointerEvent) {
+  if (!drag || e.pointerId !== drag.pointerId) return;
+  drag.y = e.clientY;
+  if (!drag.started) {
+    if (Math.abs(drag.y - drag.startY) < DRAG_START_PX) return;
+    drag.started = true;
+    drag.el.classList.add("dragging");
+    document.body.classList.add("drag-active");
+    document.body.append(drag.line);
+    drag.frame = requestAnimationFrame(dragFrame);
+  }
+  updateDropTarget();
+}
+
+/** Pri kraji zoznamu ho posúva, aj keď prst stojí. */
+function dragFrame() {
+  if (!drag) return;
+  const r = listEl.getBoundingClientRect();
+  if (drag.y < r.top + EDGE_PX) listEl.scrollTop -= EDGE_STEP_PX;
+  else if (drag.y > r.bottom - EDGE_PX) listEl.scrollTop += EDGE_STEP_PX;
+  updateDropTarget();
+  drag.frame = requestAnimationFrame(dragFrame);
+}
+
+/** Projekt zaberá hlavičku aj svoje sessions (až po ďalší projekt); session len svoj riadok. */
+function dropBoxes(d: Drag): { id: string; top: number; bottom: number }[] {
+  if (d.kind === "session") {
+    return [...listEl.querySelectorAll<HTMLElement>(`.row[data-project="${CSS.escape(d.projectId ?? "")}"]`)]
+      .map((row) => { const r = row.getBoundingClientRect(); return { id: row.dataset.id!, top: r.top, bottom: r.bottom }; });
+  }
+  const heads = [...listEl.querySelectorAll<HTMLElement>(".project[data-id]")];
+  const end = listEl.lastElementChild?.getBoundingClientRect().bottom ?? 0;
+  return heads.map((head, i) => ({
+    id: head.dataset.id!,
+    top: head.getBoundingClientRect().top,
+    bottom: i + 1 < heads.length ? heads[i + 1]!.getBoundingClientRect().top : end,
+  }));
+}
+
+function updateDropTarget() {
+  if (!drag) return;
+  const boxes = dropBoxes(drag);
+  drag.target = dropTarget(boxes, drag.y, drag.id);
+  const box = drag.target && boxes.find((b) => b.id === drag!.target!.to);
+  if (!box) { drag.line.hidden = true; return; }
+  const list = listEl.getBoundingClientRect();
+  drag.line.hidden = false;
+  drag.line.style.top = `${(drag.target!.after ? box.bottom : box.top) - 1}px`;
+  drag.line.style.left = `${list.left}px`;
+  drag.line.style.width = `${list.width}px`;
+}
+
+function onDragEnd(e: PointerEvent) {
+  if (!drag || e.pointerId !== drag.pointerId) return;
+  const d = endDrag();
+  if (!d.started) return;
+  swallowClick = true;
+  if (d.target) applyMove(d.kind, d.id, d.target);
+}
+
+function onDragCancel() {
+  if (drag) endDrag();
+}
+
+function endDrag(): Drag {
+  const d = drag!;
+  drag = null;
+  cancelAnimationFrame(d.frame);
+  d.handle.removeEventListener("pointermove", onDragMove);
+  d.handle.removeEventListener("pointerup", onDragEnd);
+  d.handle.removeEventListener("pointercancel", onDragCancel);
+  d.handle.removeEventListener("lostpointercapture", onDragCancel);
+  d.line.remove();
+  d.el.classList.remove("dragging");
+  document.body.classList.remove("drag-active");
+  if (renderAfterDrag) {
+    renderAfterDrag = false;
+    render();
+  }
+  return d;
+}
+
+/** Poradie sa zmení hneď; desktop ho uloží a ďalší snímok ho potvrdí. */
+function applyMove(kind: DragKind, id: string, target: { to: string; after: boolean }) {
+  if (!snapshot) return;
+  const same = (a: { id: string }[], b: { id: string }[]) => a.length === b.length && a.every((x, i) => x.id === b[i]!.id);
+  if (kind === "project") {
+    const next = reorder(snapshot.projects, id, target.to, target.after);
+    if (same(next, snapshot.projects)) return;
+    snapshot.projects = next;
+  } else {
+    const next = reorder(snapshot.sessions, id, target.to, target.after);
+    if (same(next, snapshot.sessions)) return;
+    snapshot.sessions = next;
+  }
+  send({ type: kind === "project" ? "moveProject" : "moveSession", id, to: target.to, after: target.after });
+  renderList();
 }
 
 function updateHeader(s: RemoteSession) {

@@ -26,6 +26,10 @@ export type ClientMsg =
   | { type: "close"; id: string }
   | { type: "restore"; id: string }
   | { type: "rename"; id: string; title: string }
+  /** Ako ťahanie v sidebare; pravidlá (pripnuté hore, session len v projekte) uplatní desktop. */
+  | { type: "moveProject"; id: string; to: string; after: boolean }
+  | { type: "moveSession"; id: string; to: string; after: boolean }
+  | { type: "hide"; id: string; hidden: boolean }
   | { type: "chatOpen"; id: string }
   | { type: "chatClose"; id: string }
   | { type: "image"; id: string; data: string }
