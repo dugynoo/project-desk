@@ -20,8 +20,12 @@ const MAX_TEXT: usize = 32 * 1024;
 const MAX_TOOL: usize = 200;
 /// Najviac toľko nových bajtov za jedno čítanie; zvyšok príde pri ďalšom.
 const READ_BUDGET: u64 = 8 * 1024 * 1024;
-/// Pri otvorení chatu sa číta najviac toľko bajtov od konca súboru.
+/// Pri otvorení chatu sa číta najprv toľko bajtov od konca súboru.
 const RESET_TAIL: u64 = 4 * 1024 * 1024;
+/// Ak koniec nemá dosť položiek (veľké výstupy nástrojov), číta sa ďalej dozadu po takýchto kusoch…
+const BACK_CHUNK: u64 = 4 * 1024 * 1024;
+/// …najviac však toľko bajtov pred koncom.
+const BACK_BUDGET: u64 = 128 * 1024 * 1024;
 /// Chýbajúci súbor (agent ešte nič nenapísal) sa hľadá najviac takto často.
 const LOCATE_EVERY: Duration = Duration::from_secs(3);
 
@@ -165,13 +169,14 @@ impl ChatReader {
         self.offset = start;
         let mut reader = BufReader::with_capacity(64 * 1024, file);
         if start > 0 {
-            // Prvý riadok je odrezaný uprostred: preskočí sa.
+            // Prvý riadok je odrezaný uprostred: preskočí sa (a dočíta sa nižšie, ak treba staršie položky).
             let mut skipped = Vec::new();
             match reader.read_until(b'\n', &mut skipped) {
                 Ok(n) if skipped.last() == Some(&b'\n') => self.offset += n as u64,
                 _ => return ChatUpdate { reset: true, items: Vec::new() },
             }
         }
+        let head = self.offset;
         let mut items = VecDeque::new();
         let mut line = Vec::new();
         loop {
@@ -192,6 +197,14 @@ impl ChatReader {
                         }
                         items.push_back(item);
                     }
+                }
+            }
+        }
+        if items.len() < RESET_ITEMS && head > 0 {
+            if let Ok(mut file) = File::open(&path) {
+                let older = read_back(&mut file, head, RESET_ITEMS - items.len(), self.source.provider);
+                for item in older.into_iter().rev() {
+                    items.push_front(item);
                 }
             }
         }
@@ -224,6 +237,48 @@ impl ChatReader {
     }
 }
 
+/// Najviac `want` posledných položiek z celých riadkov pred `end` (začiatok riadku), v poradí súboru.
+/// Číta dozadu po `BACK_CHUNK`, najviac `BACK_BUDGET` bajtov.
+fn read_back(file: &mut File, end: u64, want: usize, provider: Provider) -> VecDeque<ChatItem> {
+    let floor = end.saturating_sub(BACK_BUDGET);
+    let mut out = VecDeque::new();
+    let mut end = end;
+    // Začiatok neskoršieho kusu po prvý koniec riadku: riadok, ktorý začína v tomto kuse.
+    let mut carry = Vec::new();
+    while end > floor && out.len() < want {
+        let start = end.saturating_sub(BACK_CHUNK).max(floor);
+        let mut buf = vec![0; (end - start) as usize];
+        if file.seek(SeekFrom::Start(start)).is_err() || file.read_exact(&mut buf).is_err() {
+            break;
+        }
+        buf.extend_from_slice(&carry);
+        let from = if start == 0 {
+            0
+        } else if let Some(i) = buf.iter().position(|&b| b == b'\n') {
+            i + 1
+        } else {
+            // Celý kus je vnútri jedného dlhého riadku.
+            carry = buf;
+            end = start;
+            continue;
+        };
+        let mut chunk = Vec::new();
+        for line in buf[from..].split(|&b| b == b'\n').filter(|l| !l.is_empty()) {
+            chunk.extend(parse_line(provider, line));
+        }
+        for item in chunk.into_iter().rev() {
+            if out.len() == want {
+                break;
+            }
+            out.push_front(item);
+        }
+        buf.truncate(from);
+        carry = buf;
+        end = start;
+    }
+    out
+}
+
 fn locate(source: &ChatSource) -> Option<PathBuf> {
     if !crate::usage::valid_id(&source.agent_id) {
         return None;
@@ -235,11 +290,22 @@ fn locate(source: &ChatSource) -> Option<PathBuf> {
 }
 
 pub fn parse_line(provider: Provider, line: &[u8]) -> Vec<ChatItem> {
+    if provider == Provider::Codex && is_codex_output(line) {
+        return Vec::new();
+    }
     let Ok(v) = serde_json::from_slice::<Value>(line) else { return Vec::new() };
     match provider {
         Provider::Claude => claude_items(&v),
         Provider::Codex => codex_items(&v).into_iter().collect(),
     }
+}
+
+/// Výstup nástroja Codexu (často megabajty) chat neukazuje: spozná sa zo začiatku riadku bez parsovania JSON.
+fn is_codex_output(line: &[u8]) -> bool {
+    let head = &line[..line.len().min(200)];
+    [&b"\"payload\":{\"type\":\"custom_tool_call_output\""[..], b"\"payload\":{\"type\":\"function_call_output\""]
+        .iter()
+        .any(|pat| head.windows(pat.len()).any(|w| w == *pat))
 }
 
 fn claude_items(v: &Value) -> Vec<ChatItem> {
@@ -682,6 +748,40 @@ mod tests {
         file.write_all(user("next").as_bytes()).unwrap();
         assert_eq!(r.poll_with(|| None).items, vec![ChatItem::new(Role::User, "next")]);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn reset_reaches_past_large_tool_output_for_earlier_messages() {
+        let (path, mut file) = temp_file("bulky");
+        for i in 0..3 {
+            file.write_all(user(&format!("early {i}")).as_bytes()).unwrap();
+        }
+        // Riadky bez položiek chatu (napr. výstupy nástrojov); jeden je väčší než celý kus čítania.
+        let bulk = |n: usize| format!("{}\n", serde_json::json!({"type": "progress", "data": "x".repeat(n)}));
+        file.write_all(bulk(RESET_TAIL as usize + 1024).as_bytes()).unwrap();
+        for _ in 0..3 {
+            file.write_all(bulk(RESET_TAIL as usize / 2).as_bytes()).unwrap();
+        }
+        file.write_all(user("last").as_bytes()).unwrap();
+        let mut r = ChatReader::new(ChatSource { provider: Provider::Claude, agent_id: "x".into() });
+        let p = path.clone();
+        let u = r.poll_with(move || Some(p));
+        assert!(u.reset);
+        let texts: Vec<_> = u.items.iter().map(|i| i.text.as_str()).collect();
+        assert_eq!(texts, ["early 0", "early 1", "early 2", "last"]);
+        file.write_all(user("next").as_bytes()).unwrap();
+        assert_eq!(r.poll_with(|| None).items, vec![ChatItem::new(Role::User, "next")]);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn codex_tool_output_is_recognized_from_the_line_start() {
+        let out = r#"{"timestamp":"t","ordinal":1,"type":"response_item","payload":{"type":"custom_tool_call_output","output":"x"}}"#;
+        assert!(is_codex_output(out.as_bytes()));
+        assert!(is_codex_output(out.replace("custom_tool_call_output", "function_call_output").as_bytes()));
+        let msg = r#"{"timestamp":"t","type":"event_msg","payload":{"type":"agent_message","message":"function_call_output"}}"#;
+        assert!(!is_codex_output(msg.as_bytes()));
+        assert_eq!(codex(msg).len(), 1);
     }
 
     #[test]
