@@ -8,6 +8,7 @@ fn command() -> Command {
         .env_remove("PROJECT_DESK_HOOK_PORT")
         .env_remove("PROJECT_DESK_HOOK_TOKEN")
         .env_remove("PROJECT_DESK_SESSION_ID")
+        .env_remove("PROJECT_DESK_CWD")
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     cmd
 }
@@ -92,6 +93,8 @@ fn windows_codex_override_survives_powershell_and_relays_resume() {
     let mut child = Command::new("cmd.exe").arg("/C").raw_arg(format!("\"{command}\""))
         .env("PROJECT_DESK_HOOK_PORT", server.server_addr().to_ip().unwrap().port().to_string())
         .env("PROJECT_DESK_HOOK_TOKEN", "abc123").env("PROJECT_DESK_SESSION_ID", desk)
+        // Test môže bežať v termináli Project Desk, ktorý nastavuje priečinok projektu.
+        .env_remove("PROJECT_DESK_CWD")
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
     write!(child.stdin.take().unwrap(), "{}", serde_json::json!({
         "hook_event_name":"SessionStart", "session_id":agent, "source":"resume",
